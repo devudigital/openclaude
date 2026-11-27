@@ -2,7 +2,7 @@
 
 An open-source, self-hosted Claude-style AI chat platform. Bring your own model — it works with the official **Anthropic API** and with **any OpenAI-compatible server** (Ollama, vLLM, LM Studio, OpenRouter, and friends).
 
-![stack](https://img.shields.io/badge/stack-FastAPI%20%2B%20vanilla%20JS-c96442) ![python](https://img.shields.io/badge/python-3.11%2B-3776ab) ![license](https://img.shields.io/badge/license-MIT-blue)
+![ci](https://github.com/devudigital/openclaude/actions/workflows/ci.yml/badge.svg) ![stack](https://img.shields.io/badge/stack-FastAPI%20%2B%20vanilla%20JS-c96442) ![python](https://img.shields.io/badge/python-3.11%2B-3776ab) ![license](https://img.shields.io/badge/license-MIT-blue)
 
 ## Features
 
@@ -95,6 +95,15 @@ How streaming works: the browser POSTs to `/api/chat` and reads an SSE stream (`
 | `GET/PATCH` | `/api/settings` | System prompt |
 
 Interactive docs: http://127.0.0.1:8000/api/docs
+
+## Development
+
+```bash
+pip install -r requirements-dev.txt
+pytest -q
+```
+
+Tests run the API in-process against a fake provider — no network access or API keys needed. CI runs the same suite plus a Docker image build and health check on every push. See [CONTRIBUTING.md](CONTRIBUTING.md) for guidelines.
 
 ## Security notes
 

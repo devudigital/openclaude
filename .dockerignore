@@ -2,8 +2,11 @@
 __pycache__/
 *.pyc
 *.pyo
+.pytest_cache/
+tests/
 data/
 .env
 .git/
 .github/
 .gitignore
+requirements-dev.txt
