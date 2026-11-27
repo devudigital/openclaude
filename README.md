@@ -1,0 +1,95 @@
+# OpenClaude
+
+An open-source, self-hosted Claude-style AI chat platform. Bring your own model — it works with the official **Anthropic API** and with **any OpenAI-compatible server** (Ollama, vLLM, LM Studio, OpenRouter, and friends).
+
+![stack](https://img.shields.io/badge/stack-FastAPI%20%2B%20vanilla%20JS-c96442) ![python](https://img.shields.io/badge/python-3.11%2B-3776ab) ![license](https://img.shields.io/badge/license-MIT-blue)
+
+## Features
+
+- **Streaming chat** with stop / regenerate / retry
+- **Multiple providers** — Anthropic Messages API + OpenAI-compatible endpoints, managed from the Settings UI
+- **Model picker** — models are fetched live from each provider
+- **Conversations** stored in SQLite with auto-titles and deletion
+- **Markdown rendering** with syntax highlighting and copy buttons (sanitized with DOMPurify)
+- **System prompt** configurable globally
+- **Dark / light theme**, responsive layout, keyboard-friendly composer (`Enter` to send, `Shift+Enter` for newline)
+- **Zero build step** — one FastAPI process serves both API and UI
+
+## Quick start
+
+```bash
+git clone <this-repo> openclaude && cd openclaude
+python -m venv .venv
+
+# Windows
+.venv\Scripts\activate
+# macOS / Linux
+source .venv/bin/activate
+
+pip install -r requirements.txt
+python run.py
+```
+
+Open http://127.0.0.1:8000, click **Settings → Add provider**, and start chatting.
+
+### Provider examples
+
+| Provider | Type | Base URL | API key |
+|---|---|---|---|
+| Anthropic | `Anthropic API` | `https://api.anthropic.com` | `sk-ant-…` |
+| Ollama (local) | `OpenAI-compatible` | `http://localhost:11434/v1` | *(empty)* |
+| LM Studio (local) | `OpenAI-compatible` | `http://localhost:1234/v1` | *(empty)* |
+| vLLM | `OpenAI-compatible` | `http://localhost:8001/v1` | *(empty)* |
+| OpenRouter | `OpenAI-compatible` | `https://openrouter.ai/api/v1` | `sk-or-…` |
+| OpenAI | `OpenAI-compatible` | `https://api.openai.com/v1` | `sk-…` |
+
+## Configuration
+
+Copy `.env.example` to `.env` if you want to change defaults:
+
+| Variable | Default | Description |
+|---|---|---|
+| `HOST` | `127.0.0.1` | Bind address |
+| `PORT` | `8000` | Bind port |
+| `OPENCLAUDE_DATA_DIR` | `./data` | Where the SQLite database lives |
+| `RELOAD` | *(off)* | `1` enables uvicorn auto-reload for development |
+
+## Architecture
+
+```
+app/
+  main.py       FastAPI app: REST routes + SSE streaming endpoints
+  db.py         SQLite storage (providers, conversations, messages, settings)
+  providers.py  Streaming adapters for Anthropic and OpenAI-compatible APIs
+  schemas.py    Pydantic request models
+static/
+  index.html    Single-page UI
+  css/app.css   Theme + layout (light/dark CSS variables)
+  js/app.js     Chat logic: SSE parsing, streaming render, settings
+  js/vendor/    marked, DOMPurify, highlight.js (vendored, no CDN needed)
+data/
+  openclaude.db SQLite database (gitignored)
+```
+
+How streaming works: the browser POSTs to `/api/chat` and reads an SSE stream (`meta` → `delta`* → `done` | `error`). The backend proxies the upstream provider stream, saves the assistant message when it completes, and also saves partial output if the client disconnects (stop button).
+
+### API overview
+
+| Method | Path | Purpose |
+|---|---|---|
+| `POST` | `/api/chat` | Send a message, stream the reply |
+| `POST` | `/api/conversations/{id}/regenerate` | Drop the last reply and stream a new one |
+| `GET/PATCH/DELETE` | `/api/conversations[/{id}]` | List, rename, fetch, delete conversations |
+| `GET/POST/PATCH/DELETE` | `/api/providers[/{id}]` | Manage providers |
+| `GET` | `/api/providers/{id}/models` | List models from a provider |
+| `GET/PATCH` | `/api/settings` | System prompt |
+
+Interactive docs: http://127.0.0.1:8000/api/docs
+
+## Security notes
+
+This is a single-user, local-first tool: it has **no authentication** and API keys are stored in the local SQLite database. Keep it bound to `127.0.0.1` (the default) and do not expose it to the internet as-is. If you deploy it for multiple users, add authentication and per-user data isolation first.
+
+## License
+
+MIT — see [LICENSE](LICENSE).

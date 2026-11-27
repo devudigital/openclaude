@@ -1,0 +1,196 @@
+"""Streaming adapters for LLM providers.
+
+Two wire protocols are supported:
+  * anthropic  -> POST {base}/v1/messages (SSE)
+  * openai     -> POST {base}/v1/chat/completions (SSE); also covers Ollama,
+                  vLLM, LM Studio, OpenRouter and other compatible servers.
+"""
+
+import json
+from typing import AsyncIterator
+
+import httpx
+
+ANTHROPIC_VERSION = "2023-06-01"
+TIMEOUT = httpx.Timeout(300.0, connect=15.0)
+
+
+class ProviderError(Exception):
+    def __init__(self, message: str, status: int | None = None):
+        super().__init__(message)
+        self.status = status
+
+
+def _join(base_url: str, path: str) -> str:
+    return f"{(base_url or '').rstrip('/')}{path}"
+
+
+def _anthropic_messages_url(base_url: str) -> str:
+    return _join(base_url, "/messages") if base_url.rstrip("/").endswith("/v1") else _join(base_url, "/v1/messages")
+
+
+def _openai_chat_url(base_url: str) -> str:
+    base = (base_url or "").rstrip("/")
+    if base.endswith("/chat/completions"):
+        return base
+    if base.endswith("/v1"):
+        return base + "/chat/completions"
+    return base + "/v1/chat/completions"
+
+
+def _openai_models_url(base_url: str) -> str:
+    base = (base_url or "").rstrip("/")
+    if base.endswith("/chat/completions"):
+        return base[: -len("/chat/completions")] + "/models"
+    if base.endswith("/v1"):
+        return base + "/models"
+    return base + "/v1/models"
+
+
+def _anthropic_headers(api_key: str) -> dict:
+    headers = {"anthropic-version": ANTHROPIC_VERSION, "content-type": "application/json"}
+    if api_key:
+        headers["x-api-key"] = api_key
+    return headers
+
+
+def _openai_headers(api_key: str) -> dict:
+    headers = {"content-type": "application/json"}
+    if api_key:
+        headers["authorization"] = f"Bearer {api_key}"
+    return headers
+
+
+def _client(timeout: httpx.Timeout) -> httpx.AsyncClient:
+    try:
+        return httpx.AsyncClient(timeout=timeout)
+    except (httpx.InvalidURL, ValueError):
+        # Some environments set bracketed IPv6 entries in NO_PROXY (e.g. "[::1]")
+        # that httpx fails to parse; fall back to ignoring proxy env vars.
+        return httpx.AsyncClient(timeout=timeout, trust_env=False)
+
+
+def _connection_error(base_url: str, exc: Exception) -> ProviderError:
+    if isinstance(exc, httpx.TimeoutException):
+        return ProviderError(f"The provider at {base_url} timed out before responding.")
+    return ProviderError(f"Could not connect to {base_url} — check the base URL and that the server is running.")
+
+
+async def _raise_for_status(response: httpx.Response) -> None:
+    if response.status_code >= 400:
+        body = (await response.aread()).decode("utf-8", "replace")
+        raise ProviderError(f"Provider returned HTTP {response.status_code}: {body[:600]}", response.status_code)
+
+
+async def stream_anthropic(
+    *, base_url: str, api_key: str, model: str, system: str, messages: list[dict], max_tokens: int = 4096
+) -> AsyncIterator[str]:
+    body = {
+        "model": model,
+        "max_tokens": max_tokens,
+        "messages": messages,
+        "stream": True,
+    }
+    if system:
+        body["system"] = system
+
+    async with _client(TIMEOUT) as client:
+        try:
+            async with client.stream(
+                "POST", _anthropic_messages_url(base_url), json=body, headers=_anthropic_headers(api_key)
+            ) as response:
+                await _raise_for_status(response)
+                async for line in response.aiter_lines():
+                    if not line.startswith("data:"):
+                        continue
+                    payload = line[len("data:"):].strip()
+                    if not payload:
+                        continue
+                    try:
+                        event = json.loads(payload)
+                    except json.JSONDecodeError:
+                        continue
+                    event_type = event.get("type")
+                    if event_type == "content_block_delta":
+                        delta = event.get("delta") or {}
+                        if delta.get("type") == "text_delta" and delta.get("text"):
+                            yield delta["text"]
+                    elif event_type == "error":
+                        error = event.get("error") or {}
+                        raise ProviderError(error.get("message") or "Anthropic stream error")
+        except httpx.TransportError as exc:
+            raise _connection_error(base_url, exc) from exc
+
+
+async def stream_openai(
+    *, base_url: str, api_key: str, model: str, system: str, messages: list[dict], max_tokens: int = 4096
+) -> AsyncIterator[str]:
+    payload_messages = ([{"role": "system", "content": system}] if system else []) + messages
+    body = {
+        "model": model,
+        "messages": payload_messages,
+        "stream": True,
+        "max_tokens": max_tokens,
+    }
+
+    async with _client(TIMEOUT) as client:
+        try:
+            async with client.stream(
+                "POST", _openai_chat_url(base_url), json=body, headers=_openai_headers(api_key)
+            ) as response:
+                await _raise_for_status(response)
+                async for line in response.aiter_lines():
+                    if not line.startswith("data:"):
+                        continue
+                    payload = line[len("data:"):].strip()
+                    if not payload:
+                        continue
+                    if payload == "[DONE]":
+                        break
+                    try:
+                        event = json.loads(payload)
+                    except json.JSONDecodeError:
+                        continue
+                    if event.get("error"):
+                        error = event["error"]
+                        message = error.get("message") if isinstance(error, dict) else str(error)
+                        raise ProviderError(message or "Provider stream error")
+                    choices = event.get("choices") or []
+                    if not choices:
+                        continue
+                    delta = choices[0].get("delta") or {}
+                    text = delta.get("content")
+                    if text:
+                        yield text
+        except httpx.TransportError as exc:
+            raise _connection_error(base_url, exc) from exc
+
+
+async def list_models(*, base_url: str, api_key: str, kind: str) -> list[dict]:
+    async with _client(httpx.Timeout(30.0, connect=10.0)) as client:
+        try:
+            if kind == "anthropic":
+                url = _join(base_url, "/models") if base_url.rstrip("/").endswith("/v1") else _join(base_url, "/v1/models")
+                response = await client.get(url, headers=_anthropic_headers(api_key))
+                if response.status_code >= 400:
+                    raise ProviderError(
+                        f"Provider returned HTTP {response.status_code}: {response.text[:600]}", response.status_code
+                    )
+                data = response.json().get("data", [])
+                models = [
+                    {"id": m.get("id"), "name": m.get("display_name") or m.get("id")}
+                    for m in data
+                    if m.get("id")
+                ]
+                return sorted(models, key=lambda m: m["name"] or "", reverse=True)
+
+            response = await client.get(_openai_models_url(base_url), headers=_openai_headers(api_key))
+            if response.status_code >= 400:
+                raise ProviderError(
+                    f"Provider returned HTTP {response.status_code}: {response.text[:600]}", response.status_code
+                )
+            data = response.json().get("data", [])
+            models = [{"id": m["id"], "name": m["id"]} for m in data if isinstance(m, dict) and m.get("id")]
+            return sorted(models, key=lambda m: m["id"])
+        except httpx.TransportError as exc:
+            raise _connection_error(base_url, exc) from exc
