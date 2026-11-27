@@ -3,9 +3,24 @@ from typing import Literal
 from pydantic import BaseModel, Field
 
 
+ATTACHMENT_MEDIA_TYPES = Literal[
+    "image/png",
+    "image/jpeg",
+    "image/webp",
+    "image/gif",
+    "text/plain",
+    "text/markdown",
+    "text/csv",
+    "application/json",
+    "application/pdf",
+    "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+]
+
+
 class AttachmentIn(BaseModel):
-    media_type: Literal["image/png", "image/jpeg", "image/webp", "image/gif"]
-    data: str = Field(min_length=1, max_length=7_000_000)
+    media_type: ATTACHMENT_MEDIA_TYPES
+    data: str = Field(min_length=1, max_length=14_000_000)
+    name: str = Field(default="", max_length=200)
 
 
 class ChatIn(BaseModel):
@@ -13,10 +28,17 @@ class ChatIn(BaseModel):
     content: str = Field(default="", max_length=200_000)
     provider_id: str
     model: str = Field(min_length=1)
-    attachments: list[AttachmentIn] = Field(default_factory=list, max_length=4)
+    attachments: list[AttachmentIn] = Field(default_factory=list, max_length=7)
 
 
 class RegenerateIn(BaseModel):
+    provider_id: str | None = None
+    model: str | None = None
+
+
+class ImageIn(BaseModel):
+    conversation_id: str | None = None
+    prompt: str = Field(min_length=1, max_length=2000)
     provider_id: str | None = None
     model: str | None = None
 
@@ -48,3 +70,7 @@ class ProviderTestIn(BaseModel):
 
 class SettingsUpdate(BaseModel):
     system_prompt: str = Field(default="", max_length=20_000)
+
+
+class LoginIn(BaseModel):
+    password: str = Field(min_length=1, max_length=500)

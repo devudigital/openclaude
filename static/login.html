@@ -1,0 +1,71 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Sign in · Maya</title>
+  <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/static/css/app.css">
+  <script>
+    (function () {
+      var stored = null;
+      try { stored = localStorage.getItem("openclaude.theme"); } catch (e) {}
+      var dark = window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches;
+      document.documentElement.dataset.theme = stored || (dark ? "dark" : "light");
+    })();
+  </script>
+</head>
+<body class="login-page">
+  <main class="login-card">
+    <div class="login-brand">
+      <svg viewBox="0 0 64 64" width="44" height="44" aria-hidden="true"><path d="M32 8 C33.8 24 40 30.2 56 32 C40 33.8 33.8 40 32 56 C30.2 40 24 33.8 8 32 C24 30.2 30.2 24 32 8 Z" fill="currentColor"/></svg>
+    </div>
+    <h1>Maya</h1>
+    <p class="login-sub">This server is locked. Enter the password to continue.</p>
+    <form id="login-form" class="login-form" autocomplete="off">
+      <label class="login-label" for="login-password">Password</label>
+      <input id="login-password" type="password" required autofocus maxlength="500" autocomplete="current-password">
+      <p class="login-error" id="login-error" hidden></p>
+      <button type="submit" class="btn primary login-submit" id="login-submit">Unlock</button>
+    </form>
+  </main>
+  <script>
+    const form = document.getElementById("login-form");
+    const input = document.getElementById("login-password");
+    const error = document.getElementById("login-error");
+    const submit = document.getElementById("login-submit");
+
+    form.addEventListener("submit", async (event) => {
+      event.preventDefault();
+      error.hidden = true;
+      submit.disabled = true;
+      submit.textContent = "Checking…";
+      try {
+        const res = await fetch("/api/login", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ password: input.value }),
+        });
+        if (res.ok) {
+          window.location.href = "/";
+          return;
+        }
+        let message = "Wrong password.";
+        try {
+          const data = await res.json();
+          if (typeof data.detail === "string") message = data.detail;
+        } catch (e) {}
+        error.textContent = message;
+        error.hidden = false;
+        input.select();
+      } catch (e) {
+        error.textContent = "Could not reach the server. Try again.";
+        error.hidden = false;
+      } finally {
+        submit.disabled = false;
+        submit.textContent = "Unlock";
+      }
+    });
+  </script>
+</body>
+</html>

@@ -116,6 +116,7 @@ input, textarea, select {
   color: var(--accent);
   font-size: 20px;
   line-height: 1;
+  display: flex;
 }
 
 .btn {
@@ -337,6 +338,8 @@ input, textarea, select {
   color: var(--accent);
   line-height: 1;
   margin-bottom: 18px;
+  display: flex;
+  justify-content: center;
 }
 
 .empty-greeting {
@@ -442,6 +445,42 @@ input, textarea, select {
   max-height: 220px;
   border-radius: 10px;
   display: block;
+}
+
+.msg.assistant .msg-thumbs img {
+  max-width: 340px;
+  max-height: 340px;
+}
+
+.msg.assistant.image-pending .msg-body {
+  color: var(--text-muted);
+  animation: pending-pulse 1.6s ease-in-out infinite;
+}
+
+@keyframes pending-pulse {
+  0%, 100% { opacity: 0.55; }
+  50% { opacity: 1; }
+}
+
+.msg-doc {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  max-width: 260px;
+  padding: 7px 11px;
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  background: var(--bg-elevated);
+  color: var(--text-muted);
+  font-size: 12.5px;
+}
+
+.msg-doc svg { flex: 0 0 auto; }
+
+.msg-doc span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .msg-usage {
@@ -647,6 +686,36 @@ html[data-theme="dark"] .composer { box-shadow: 0 8px 30px rgba(0, 0, 0, 0.25); 
   display: block;
 }
 
+.attach-chip.doc {
+  width: auto;
+  height: 44px;
+  max-width: 230px;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 0 26px 0 10px;
+  background: var(--bg-elevated);
+  color: var(--text-muted);
+  font-size: 12.5px;
+}
+
+.attach-doc-icon { display: flex; flex: 0 0 auto; }
+
+.attach-doc-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 130px;
+}
+
+.attach-doc-size { color: var(--text-faint); font-size: 11px; flex: 0 0 auto; }
+
+.attach-chip.doc .attach-remove {
+  top: 50%;
+  transform: translateY(-50%);
+  right: 4px;
+}
+
 .attach-remove {
   position: absolute;
   top: 2px;
@@ -671,7 +740,23 @@ html[data-theme="dark"] .composer { box-shadow: 0 8px 30px rgba(0, 0, 0, 0.25); 
   margin-top: 4px;
 }
 
-.attach-btn { width: 30px; height: 30px; flex: 0 0 auto; }
+.attach-btn,
+.mic-btn { width: 30px; height: 30px; flex: 0 0 auto; }
+
+.mic-btn.recording {
+  color: var(--danger);
+  background: color-mix(in srgb, var(--danger) 10%, transparent);
+  animation: mic-pulse 1.3s ease-in-out infinite;
+}
+
+@keyframes mic-pulse {
+  0%, 100% { box-shadow: 0 0 0 0 color-mix(in srgb, var(--danger) 35%, transparent); }
+  50% { box-shadow: 0 0 0 5px transparent; }
+}
+
+.msg-speak.speaking { color: var(--accent); }
+
+.msg-actions button.msg-speak.speaking:hover { color: var(--accent); }
 
 .send-btn { margin-left: auto; }
 
@@ -719,6 +804,88 @@ html[data-theme="dark"] .composer { box-shadow: 0 8px 30px rgba(0, 0, 0, 0.25); 
   text-align: center;
   color: var(--text-faint);
   font-size: 11.5px;
+}
+
+/* ---------- login ---------- */
+
+.login-page {
+  min-height: 100vh;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--bg);
+  padding: 24px;
+}
+
+.login-card {
+  width: 100%;
+  max-width: 380px;
+  background: var(--bg-elevated);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  box-shadow: var(--shadow);
+  padding: 36px 32px 30px;
+  text-align: center;
+}
+
+.login-brand {
+  color: var(--accent);
+  display: flex;
+  justify-content: center;
+  margin-bottom: 12px;
+}
+
+.login-card h1 {
+  font-family: var(--font-serif);
+  font-weight: 400;
+  font-size: 28px;
+  margin: 0 0 6px;
+}
+
+.login-sub {
+  color: var(--text-muted);
+  font-size: 14px;
+  line-height: 1.5;
+  margin: 0 0 22px;
+}
+
+.login-form {
+  display: grid;
+  gap: 8px;
+  text-align: left;
+}
+
+.login-label {
+  font-size: 12.5px;
+  color: var(--text-muted);
+}
+
+.login-form input {
+  width: 100%;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  background: var(--bg);
+  color: var(--text);
+  font-size: 14px;
+  outline: none;
+}
+
+.login-form input:focus {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px var(--ring);
+}
+
+.login-error {
+  color: var(--danger);
+  font-size: 13px;
+  margin: 2px 0 0;
+}
+
+.login-submit {
+  width: 100%;
+  justify-content: center;
+  margin-top: 10px;
 }
 
 /* ---------- popover ---------- */

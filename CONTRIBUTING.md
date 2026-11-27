@@ -1,4 +1,4 @@
-# Contributing to OpenClaude
+# Contributing to Maya
 
 Thanks for taking the time to contribute!
 
@@ -23,7 +23,7 @@ The suite runs the API in-process against a fake provider, so no network access 
 
 - Keep pull requests small and focused — one change per PR.
 - The frontend has **no build step** and no npm toolchain: plain HTML/CSS/JS with vendored libraries. Please keep it that way.
-- Never commit API keys, the `.env` file, or the `data/` directory (all gitignored).
+- Never commit API keys, `MAYA_PASSWORD`, the `.env` file, or the `data/` directory (all gitignored).
 - Match the existing code style: small modules, no unnecessary dependencies, no comments that restate the code.
 - Add or update tests in `tests/` when you change API behavior.
 

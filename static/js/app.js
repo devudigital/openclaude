@@ -26,6 +26,7 @@ const el = {
   input: $("#input"),
   sendBtn: $("#send-btn"),
   attachBtn: $("#attach-btn"),
+  micBtn: $("#mic-btn"),
   fileInput: $("#file-input"),
   attachmentsBox: $("#attachments"),
   modelBtn: $("#model-btn"),
@@ -46,6 +47,8 @@ const el = {
   pfSave: $("#pf-save"),
   systemPrompt: $("#system-prompt"),
   saveSystemBtn: $("#save-system-btn"),
+  accessSection: $("#access-section"),
+  logoutBtn: $("#logout-btn"),
   toast: $("#toast"),
 };
 
@@ -65,6 +68,19 @@ const state = {
 
 const MAX_IMAGES = 4;
 const MAX_IMAGE_BYTES = 5 * 1024 * 1024;
+const MAX_DOCS = 3;
+const MAX_DOC_BYTES = 10 * 1024 * 1024;
+const DOC_TYPES = {
+  txt: "text/plain",
+  md: "text/markdown",
+  markdown: "text/markdown",
+  csv: "text/csv",
+  json: "application/json",
+  pdf: "application/pdf",
+  docx: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+};
+const DOC_ICON =
+  '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"/><path d="M14 3v5h5M9 13h6M9 17h4"/></svg>';
 
 const STORAGE = {
   theme: "openclaude.theme",
@@ -83,6 +99,10 @@ async function api(path, options = {}) {
     headers: { "Content-Type": "application/json" },
     ...options,
   });
+  if (res.status === 401 && path !== "/api/login") {
+    window.location.href = "/login";
+    throw new Error("Please sign in again.");
+  }
   if (!res.ok) throw new Error(await readError(res));
   if (res.status === 204) return null;
   return res.json();
@@ -305,6 +325,10 @@ function clearMessages() {
   el.messages.innerHTML = "";
 }
 
+function hasImageAttachment(message) {
+  return (message.attachments || []).some(isImageAttachment);
+}
+
 function renderMessages(messages) {
   clearMessages();
   setEmpty(messages.length === 0);
@@ -313,22 +337,40 @@ function renderMessages(messages) {
     if (message.role === "user") {
       appendUserMessage(message);
     } else {
-      appendAssistantMessage(message, index === lastAssistantIndex);
+      appendAssistantMessage(
+        message,
+        index === lastAssistantIndex && !hasImageAttachment(message)
+      );
     }
   });
   scrollToBottom(true);
 }
 
-function renderThumbs(attachments) {
-  const thumbs = document.createElement("div");
-  thumbs.className = "msg-thumbs";
+function isImageAttachment(att) {
+  return /^image\//.test(att.media_type || "");
+}
+
+function renderMessageAttachments(attachments) {
+  const box = document.createElement("div");
+  box.className = "msg-thumbs";
   for (const att of attachments) {
-    const img = document.createElement("img");
-    img.src = att.dataUrl || `data:${att.media_type};base64,${att.data}`;
-    img.alt = "image attachment";
-    thumbs.append(img);
+    if (isImageAttachment(att)) {
+      if (!att.data && !att.dataUrl) continue;
+      const img = document.createElement("img");
+      img.src = att.dataUrl || `data:${att.media_type};base64,${att.data}`;
+      img.alt = att.name || "image attachment";
+      box.append(img);
+    } else {
+      const chip = document.createElement("div");
+      chip.className = "msg-doc";
+      chip.innerHTML = DOC_ICON;
+      const name = document.createElement("span");
+      name.textContent = att.name || "document";
+      chip.append(name);
+      box.append(chip);
+    }
   }
-  return thumbs;
+  return box;
 }
 
 function appendUserMessage(message) {
@@ -343,7 +385,7 @@ function appendUserMessage(message) {
     body.append(text);
   }
   const attachments = message.attachments || [];
-  if (attachments.length) body.append(renderThumbs(attachments));
+  if (attachments.length) body.append(renderMessageAttachments(attachments));
   wrap.append(body);
   el.messages.append(wrap);
   return wrap;
@@ -357,6 +399,10 @@ function iconRefresh() {
   return '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M21 12a9 9 0 1 1-2.6-6.4M21 3v6h-6"/></svg>';
 }
 
+function iconSpeaker() {
+  return '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M11 5 6 9H3v6h3l5 4z"/><path d="M15.5 8.5a5 5 0 0 1 0 7M18.5 5.5a9 9 0 0 1 0 13"/></svg>';
+}
+
 function addMessageActions(wrap, text, isLatest) {
   const actions = document.createElement("div");
   actions.className = "msg-actions";
@@ -366,6 +412,15 @@ function addMessageActions(wrap, text, isLatest) {
   copyBtn.dataset.action = "copy";
   copyBtn.innerHTML = iconCopy() + "<span>Copy</span>";
   actions.append(copyBtn);
+
+  if ("speechSynthesis" in window) {
+    const speakBtn = document.createElement("button");
+    speakBtn.type = "button";
+    speakBtn.className = "msg-speak";
+    speakBtn.dataset.action = "speak";
+    speakBtn.innerHTML = iconSpeaker() + "<span>Listen</span>";
+    actions.append(speakBtn);
+  }
 
   if (isLatest) {
     const regenBtn = document.createElement("button");
@@ -402,6 +457,8 @@ function appendAssistantMessage(message, isLatest) {
   const body = document.createElement("div");
   body.className = "msg-body markdown";
   renderMarkdown(body, text);
+  const attachments = message.attachments || [];
+  if (attachments.length) body.append(renderMessageAttachments(attachments));
   wrap.append(body);
   addMessageActions(wrap, text, isLatest);
   addUsage(wrap, message.usage);
@@ -426,7 +483,7 @@ function finalizeStreamingBubble(bubble, text, isLatest = true) {
   addMessageActions(bubble.wrap, text, isLatest);
 }
 
-function showStreamError(bubble, message) {
+function showStreamError(bubble, message, { retry = true } = {}) {
   bubble.wrap.classList.remove("streaming");
   bubble.body.className = "msg-body";
   bubble.body.innerHTML = "";
@@ -437,14 +494,16 @@ function showStreamError(bubble, message) {
   const span = document.createElement("span");
   span.textContent = message;
   box.append(strong, span);
-  const actions = document.createElement("div");
-  const retry = document.createElement("button");
-  retry.type = "button";
-  retry.className = "retry-btn";
-  retry.dataset.action = "regenerate";
-  retry.textContent = "Try again";
-  actions.append(retry);
-  box.append(actions);
+  if (retry) {
+    const actions = document.createElement("div");
+    const retryBtn = document.createElement("button");
+    retryBtn.type = "button";
+    retryBtn.className = "retry-btn";
+    retryBtn.dataset.action = "regenerate";
+    retryBtn.textContent = "Try again";
+    actions.append(retryBtn);
+    box.append(actions);
+  }
   bubble.body.append(box);
 }
 
@@ -514,6 +573,10 @@ async function runStream(url, payload) {
       body: JSON.stringify(payload),
       signal: controller.signal,
     });
+    if (res.status === 401) {
+      window.location.href = "/login";
+      throw new Error("Please sign in again.");
+    }
     if (!res.ok) throw new Error(await readError(res));
 
     await consumeSSE(res, (event) => {
@@ -612,9 +675,25 @@ function updateSendButton() {
 
 async function sendMessage() {
   if (state.streaming) return;
+  if (recognition && el.micBtn.classList.contains("recording")) {
+    recognition.abort();
+    setListening(false);
+  }
+  stopSpeaking();
   const content = el.input.value.trim();
   const attachments = state.attachments.slice();
   if (!content && !attachments.length) return;
+
+  const imageMatch = content.match(/^\/image(?:\s+([\s\S]+))?$/i);
+  if (imageMatch) {
+    const prompt = (imageMatch[1] || "").trim();
+    if (!prompt) {
+      toast("Describe the image too, e.g. /image a red fox in snow");
+      return;
+    }
+    await generateImage(prompt);
+    return;
+  }
 
   if (!state.selection) {
     toast("Add a provider in Settings to choose a model.");
@@ -638,8 +717,74 @@ async function sendMessage() {
     content,
     provider_id: state.selection.providerId,
     model: state.selection.model,
-    attachments: attachments.map((a) => ({ media_type: a.mediaType, data: a.data })),
+    attachments: attachments.map((a) => ({ media_type: a.mediaType, data: a.data, name: a.name })),
   });
+}
+
+async function generateImage(prompt) {
+  if (state.streaming) return;
+  closeModelPopover();
+  pruneRegenerateButtons();
+  const userBubble = appendUserMessage({ content: prompt, attachments: [] });
+  el.input.value = "";
+  state.attachments = [];
+  renderAttachments();
+  autoGrow();
+  setEmpty(false);
+  state.pinned = true;
+  scrollToBottom(true);
+
+  state.streaming = true;
+  updateSendButton();
+  const bubble = createStreamingBubble();
+  bubble.wrap.classList.add("image-pending");
+  bubble.body.textContent = "Generating image…";
+  scrollToBottom(true);
+
+  const controller = new AbortController();
+  state.controller = controller;
+
+  try {
+    const res = await fetch("/api/images", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        conversation_id: state.current?.id ?? null,
+        prompt,
+        provider_id: state.selection?.providerId ?? null,
+        model: state.selection?.model ?? null,
+      }),
+      signal: controller.signal,
+    });
+    if (res.status === 401) {
+      window.location.href = "/login";
+      throw new Error("Please sign in again.");
+    }
+    if (!res.ok) throw new Error(await readError(res));
+    const data = await res.json();
+    state.current = data.conversation;
+    el.chatTitle.textContent = data.conversation.title;
+    el.deleteChatBtn.hidden = false;
+    el.exportChatBtn.hidden = false;
+    bubble.wrap.remove();
+    appendAssistantMessage(data.message, false);
+    scrollToBottom();
+  } catch (err) {
+    if (err.name === "AbortError") {
+      bubble.wrap.remove();
+      await reloadCurrentConversation();
+    } else {
+      userBubble.remove();
+      el.input.value = `/image ${prompt}`;
+      autoGrow();
+      showStreamError(bubble, err.message, { retry: false });
+    }
+  } finally {
+    state.streaming = false;
+    state.controller = null;
+    updateSendButton();
+    loadConversations();
+  }
 }
 
 async function regenerate() {
@@ -718,7 +863,11 @@ async function exportConversation() {
       lines.push(`**${message.role === "user" ? "User" : "Assistant"}:**`, "");
       if (message.content) lines.push(message.content, "");
       for (const attachment of message.attachments || []) {
-        lines.push(`_Image attachment (${attachment.media_type})_`, "");
+        if (isImageAttachment(attachment)) {
+          lines.push(`_Image attachment (${attachment.media_type})_`, "");
+        } else {
+          lines.push(`_Document: ${attachment.name || "document"} (${attachment.media_type})_`, "");
+        }
       }
     }
     const blob = new Blob([lines.join("\n")], { type: "text/markdown;charset=utf-8" });
@@ -918,9 +1067,19 @@ async function openSettings() {
   try {
     const settings = await api("/api/settings");
     el.systemPrompt.value = settings.system_prompt || "";
+    el.accessSection.hidden = !settings.password_protected;
   } catch {
     /* ignore */
   }
+}
+
+async function signOut() {
+  try {
+    await api("/api/logout", { method: "POST" });
+  } catch {
+    /* already signed out */
+  }
+  window.location.href = "/login";
 }
 
 function closeSettings() {
@@ -1144,30 +1303,65 @@ function closeMobileSidebar() {
 
 /* ---------- attachments ---------- */
 
+function docMediaType(file) {
+  const ext = (file.name.split(".").pop() || "").toLowerCase();
+  if (DOC_TYPES[ext]) return DOC_TYPES[ext];
+  const known = ["text/plain", "text/markdown", "text/csv", "application/json"];
+  return known.includes(file.type) ? file.type : null;
+}
+
+function formatBytes(bytes) {
+  if (bytes >= 1024 * 1024) return `${(bytes / 1024 / 1024).toFixed(1)} MB`;
+  if (bytes >= 1024) return `${Math.round(bytes / 1024)} KB`;
+  return `${bytes} B`;
+}
+
 function handleFiles() {
   const files = Array.from(el.fileInput.files || []);
   el.fileInput.value = "";
+  let imageCount = state.attachments.filter((a) => a.kind === "image").length;
+  let docCount = state.attachments.filter((a) => a.kind === "document").length;
+
   for (const file of files) {
-    if (state.attachments.length >= MAX_IMAGES) {
-      toast(`Up to ${MAX_IMAGES} images per message.`);
-      break;
+    const isImage = /^image\/(png|jpeg|webp|gif)$/.test(file.type);
+    let mediaType = file.type;
+    if (isImage) {
+      if (file.size > MAX_IMAGE_BYTES) {
+        toast("Images must be 5 MB or smaller.");
+        continue;
+      }
+      if (imageCount >= MAX_IMAGES) {
+        toast(`Up to ${MAX_IMAGES} images per message.`);
+        break;
+      }
+      imageCount++;
+    } else {
+      mediaType = docMediaType(file);
+      if (!mediaType) {
+        toast("Supported files: images, PDF, DOCX, TXT, Markdown, CSV and JSON.");
+        continue;
+      }
+      if (file.size > MAX_DOC_BYTES) {
+        toast("Documents must be 10 MB or smaller.");
+        continue;
+      }
+      if (docCount >= MAX_DOCS) {
+        toast(`Up to ${MAX_DOCS} documents per message.`);
+        break;
+      }
+      docCount++;
     }
-    if (!/^image\/(png|jpeg|webp|gif)$/.test(file.type)) {
-      toast("Only PNG, JPEG, WebP, or GIF images are supported.");
-      continue;
-    }
-    if (file.size > MAX_IMAGE_BYTES) {
-      toast("Images must be 5 MB or smaller.");
-      continue;
-    }
+
     const reader = new FileReader();
     reader.onload = () => {
       const dataUrl = reader.result;
       state.attachments.push({
-        mediaType: file.type,
+        kind: isImage ? "image" : "document",
+        mediaType,
         data: dataUrl.split(",")[1],
-        dataUrl,
+        dataUrl: isImage ? dataUrl : null,
         name: file.name,
+        size: file.size,
       });
       renderAttachments();
     };
@@ -1181,22 +1375,131 @@ function renderAttachments() {
   state.attachments.forEach((att, index) => {
     const chip = document.createElement("div");
     chip.className = "attach-chip";
-    const img = document.createElement("img");
-    img.src = att.dataUrl;
-    img.alt = att.name;
+    chip.title = att.name;
+    if (att.kind === "document") {
+      chip.classList.add("doc");
+      const icon = document.createElement("span");
+      icon.className = "attach-doc-icon";
+      icon.innerHTML = DOC_ICON;
+      const name = document.createElement("span");
+      name.className = "attach-doc-name";
+      name.textContent = att.name;
+      const size = document.createElement("span");
+      size.className = "attach-doc-size";
+      size.textContent = formatBytes(att.size || 0);
+      chip.append(icon, name, size);
+    } else {
+      const img = document.createElement("img");
+      img.src = att.dataUrl;
+      img.alt = att.name;
+      chip.append(img);
+    }
     const remove = document.createElement("button");
     remove.type = "button";
     remove.className = "attach-remove";
     remove.textContent = "×";
-    remove.setAttribute("aria-label", "Remove image");
+    remove.setAttribute("aria-label", "Remove attachment");
     remove.addEventListener("click", (event) => {
       event.preventDefault();
       state.attachments.splice(index, 1);
       renderAttachments();
     });
-    chip.append(img, remove);
+    chip.append(remove);
     el.attachmentsBox.append(chip);
   });
+}
+
+/* ---------- voice ---------- */
+
+const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
+let recognition = null;
+let voiceBase = "";
+let voiceFinal = "";
+
+function setListening(listening) {
+  el.micBtn.classList.toggle("recording", listening);
+  el.micBtn.title = listening ? "Stop listening" : "Speak";
+  el.micBtn.setAttribute("aria-label", listening ? "Stop listening" : "Speak your message");
+}
+
+function setupVoice() {
+  if (!SpeechRecognition) return;
+  el.micBtn.hidden = false;
+  recognition = new SpeechRecognition();
+  recognition.lang = navigator.language || "en-US";
+  recognition.interimResults = true;
+  recognition.continuous = false;
+
+  recognition.addEventListener("result", (event) => {
+    let interim = "";
+    for (let i = event.resultIndex; i < event.results.length; i++) {
+      const transcript = event.results[i][0].transcript;
+      if (event.results[i].isFinal) voiceFinal += transcript.trim() + " ";
+      else interim += transcript;
+    }
+    el.input.value = (voiceBase + voiceFinal + interim).trim();
+    autoGrow();
+  });
+  recognition.addEventListener("end", () => setListening(false));
+  recognition.addEventListener("error", (event) => {
+    setListening(false);
+    if (event.error === "not-allowed" || event.error === "service-not-allowed") {
+      toast("Microphone access was blocked. Allow it in your browser settings.");
+    } else if (event.error === "no-speech") {
+      toast("Didn't catch that — try again.");
+    } else if (event.error !== "aborted") {
+      toast("Voice input failed. Check your microphone.");
+    }
+  });
+}
+
+function toggleListening() {
+  if (!recognition) return;
+  if (el.micBtn.classList.contains("recording")) {
+    recognition.stop();
+    return;
+  }
+  if (state.streaming) return;
+  voiceBase = el.input.value.trim() ? el.input.value.trim() + " " : "";
+  voiceFinal = "";
+  try {
+    recognition.start();
+    setListening(true);
+  } catch {
+    setListening(false);
+  }
+}
+
+function stopSpeaking() {
+  if (!("speechSynthesis" in window)) return;
+  window.speechSynthesis.cancel();
+  document.querySelectorAll(".msg-speak.speaking").forEach((button) => {
+    button.classList.remove("speaking");
+    const label = button.querySelector("span");
+    if (label) label.textContent = "Listen";
+  });
+}
+
+function toggleSpeak(wrap) {
+  if (!("speechSynthesis" in window)) return;
+  const button = wrap.querySelector(".msg-speak");
+  if (button?.classList.contains("speaking")) {
+    stopSpeaking();
+    return;
+  }
+  stopSpeaking();
+  const text = (wrap.querySelector(".msg-body")?.innerText || wrap._rawText || "").trim();
+  if (!text) return;
+  const utterance = new SpeechSynthesisUtterance(text);
+  utterance.lang = navigator.language || "en-US";
+  utterance.onend = stopSpeaking;
+  utterance.onerror = stopSpeaking;
+  if (button) {
+    button.classList.add("speaking");
+    const label = button.querySelector("span");
+    if (label) label.textContent = "Stop";
+  }
+  window.speechSynthesis.speak(utterance);
 }
 
 /* ---------- composer ---------- */
@@ -1248,6 +1551,7 @@ function bindEvents() {
   el.exportChatBtn.addEventListener("click", exportConversation);
   el.attachBtn.addEventListener("click", () => el.fileInput.click());
   el.fileInput.addEventListener("change", handleFiles);
+  el.micBtn.addEventListener("click", toggleListening);
 
   el.composer.addEventListener("submit", (event) => {
     event.preventDefault();
@@ -1281,6 +1585,9 @@ function bindEvents() {
       if (wrap && (await copyText(wrap._rawText || ""))) toast("Copied to clipboard");
     } else if (action.dataset.action === "regenerate") {
       regenerate();
+    } else if (action.dataset.action === "speak") {
+      const wrap = action.closest(".msg");
+      if (wrap) toggleSpeak(wrap);
     }
   });
 
@@ -1360,6 +1667,7 @@ function bindEvents() {
   });
 
   el.saveSystemBtn.addEventListener("click", saveSystemPrompt);
+  el.logoutBtn.addEventListener("click", signOut);
 
   el.themeBtn.addEventListener("click", toggleTheme);
 
@@ -1386,6 +1694,7 @@ async function init() {
   updateGreeting();
   setEmpty(true);
   updateSendButton();
+  setupVoice();
   bindEvents();
 
   await Promise.allSettled([loadConversations(), loadProviders()]);

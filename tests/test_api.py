@@ -1,7 +1,13 @@
+import base64
 import json
+from io import BytesIO
 
-from app import providers
+from app import images, providers
 from app.providers import ProviderError
+
+
+def b64(data: bytes) -> str:
+    return base64.b64encode(data).decode()
 
 
 def parse_sse(response):
@@ -90,8 +96,33 @@ def test_settings_roundtrip(client):
         client.patch("/api/settings", json={"system_prompt": "be nice"}).json()
         == {"system_prompt": "be nice"}
     )
-    assert client.get("/api/settings").json() == {"system_prompt": "be nice"}
+    assert client.get("/api/settings").json() == {
+        "system_prompt": "be nice",
+        "password_protected": False,
+    }
     client.patch("/api/settings", json={"system_prompt": ""})
+
+
+def test_password_lock_flow(client, monkeypatch):
+    monkeypatch.setenv("MAYA_PASSWORD", "s3cret")
+
+    assert client.get("/api/conversations").status_code == 401
+    assert client.get("/api/health").json() == {"status": "ok"}
+    assert client.get("/favicon.svg").status_code == 200
+    assert client.get("/static/css/app.css").status_code == 200
+    login_page = client.get("/login")
+    assert login_page.status_code == 200
+    assert "Unlock" in login_page.text
+
+    assert client.post("/api/login", json={"password": "nope"}).status_code == 401
+    assert client.post("/api/login", json={"password": "s3cret"}).status_code == 200
+    assert client.get("/api/conversations").status_code == 200
+    assert client.get("/api/settings").json()["password_protected"] is True
+    assert client.get("/login").status_code == 200  # follows redirect to the app
+
+    assert client.post("/api/logout").status_code == 200
+    assert client.get("/api/conversations").status_code == 401
+    monkeypatch.delenv("MAYA_PASSWORD", raising=False)
 
 
 def test_models_endpoint(client, provider, monkeypatch):
@@ -313,6 +344,133 @@ def test_chat_usage_is_streamed_and_saved(client, provider, monkeypatch):
     conv_id = events[0]["conversation"]["id"]
     messages = client.get(f"/api/conversations/{conv_id}").json()["messages"]
     assert messages[-1]["usage"] == usage
+
+
+def test_chat_extracts_text_document(client, provider, monkeypatch):
+    captured = {}
+    monkeypatch.setattr(
+        providers, "stream_openai", fake_stream(["done"], captured=captured)
+    )
+    doc = {
+        "media_type": "text/plain",
+        "data": b64(b"Quarterly revenue was 42."),
+        "name": "notes.txt",
+    }
+
+    events = chat(client, provider, "summarize this", attachments=[doc])
+
+    user_turn = captured["messages"][0]["content"]
+    assert user_turn[0] == {
+        "type": "text",
+        "text": "[Document: notes.txt]\nQuarterly revenue was 42.",
+    }
+    assert user_turn[-1] == {"type": "text", "text": "summarize this"}
+
+    conv_id = events[0]["conversation"]["id"]
+    stored = client.get(f"/api/conversations/{conv_id}").json()["messages"][0]
+    assert stored["attachments"][0]["name"] == "notes.txt"
+    assert "Quarterly revenue" in stored["attachments"][0]["text"]
+    assert "data" not in stored["attachments"][0]
+
+
+def test_document_only_message_is_titled_by_filename(client, provider, monkeypatch):
+    monkeypatch.setattr(providers, "stream_openai", fake_stream(["ok"]))
+
+    events = chat(
+        client,
+        provider,
+        "",
+        attachments=[
+            {"media_type": "text/markdown", "data": b64(b"# Plan\nbody"), "name": "plan.md"}
+        ],
+    )
+
+    assert events[0]["conversation"]["title"] == "plan.md"
+    assert events[-1]["type"] == "done"
+
+
+def test_docx_document_is_extracted(client, provider, monkeypatch):
+    from docx import Document as DocxDocument
+
+    captured = {}
+    monkeypatch.setattr(
+        providers, "stream_openai", fake_stream(["ok"], captured=captured)
+    )
+    buffer = BytesIO()
+    document = DocxDocument()
+    document.add_paragraph("Maya can read Word files.")
+    document.save(buffer)
+
+    chat(
+        client,
+        provider,
+        "what does it say?",
+        attachments=[
+            {
+                "media_type": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+                "data": b64(buffer.getvalue()),
+                "name": "memo.docx",
+            }
+        ],
+    )
+
+    assert "Maya can read Word files." in captured["messages"][0]["content"][0]["text"]
+
+
+def test_unreadable_document_is_rejected(client, provider):
+    resp = client.post(
+        "/api/chat",
+        json={
+            "content": "hi",
+            "provider_id": provider["id"],
+            "model": "m",
+            "attachments": [
+                {"media_type": "application/pdf", "data": b64(b"not a pdf"), "name": "broken.pdf"}
+            ],
+        },
+    )
+    assert resp.status_code == 400
+    assert "Could not read the PDF" in resp.json()["detail"]
+
+
+def test_image_generation_saves_conversation_and_attachment(client, monkeypatch):
+    async def fake_generate_image(prompt, **kwargs):
+        assert prompt == "a red fox in snow"
+        return b"fake-image-bytes", "image/png"
+
+    monkeypatch.setattr(images, "generate_image", fake_generate_image)
+    resp = client.post("/api/images", json={"prompt": "a red fox in snow"})
+    assert resp.status_code == 200
+    data = resp.json()
+
+    assert data["created"] is True
+    assert data["conversation"]["title"] == "a red fox in snow"
+    assert data["user_message"]["content"] == "a red fox in snow"
+    message = data["message"]
+    assert message["content"] == "Here is your image: a red fox in snow"
+    attachment = message["attachments"][0]
+    assert attachment["media_type"] == "image/png"
+    assert base64.b64decode(attachment["data"]) == b"fake-image-bytes"
+    assert attachment["name"].startswith("maya-")
+    assert attachment["name"].endswith(".png")
+
+    conv_id = data["conversation"]["id"]
+    detail = client.get(f"/api/conversations/{conv_id}").json()
+    assert [m["role"] for m in detail["messages"]] == ["user", "assistant"]
+
+
+def test_image_generation_failure_rolls_back_new_conversation(client, monkeypatch):
+    async def broken_generate_image(prompt, **kwargs):
+        raise ProviderError("image service down", 500)
+
+    monkeypatch.setattr(images, "generate_image", broken_generate_image)
+    before = len(client.get("/api/conversations").json())
+
+    resp = client.post("/api/images", json={"prompt": "anything"})
+
+    assert resp.status_code == 502
+    assert "image service down" in resp.json()["detail"]
+    assert len(client.get("/api/conversations").json()) == before
 
 
 def test_search_conversations(client, provider, monkeypatch):

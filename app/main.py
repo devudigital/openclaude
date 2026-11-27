@@ -1,16 +1,24 @@
 import asyncio
+import base64
+import hashlib
+import hmac
 import json
+import os
+from datetime import datetime, timezone
 from pathlib import Path
 
-from fastapi import FastAPI, HTTPException
-from fastapi.responses import FileResponse, StreamingResponse
+from fastapi import FastAPI, HTTPException, Request
+from fastapi.responses import FileResponse, JSONResponse, RedirectResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 
-from . import db, providers
+from . import attachments as attachment_utils
+from . import db, images, providers
 from .providers import ProviderError
 from .schemas import (
     ChatIn,
     ConversationUpdate,
+    ImageIn,
+    LoginIn,
     ProviderIn,
     ProviderTestIn,
     ProviderUpdate,
@@ -21,7 +29,7 @@ from .schemas import (
 ROOT = Path(__file__).resolve().parent.parent
 STATIC_DIR = ROOT / "static"
 
-app = FastAPI(title="OpenClaude", docs_url="/api/docs")
+app = FastAPI(title="Maya", docs_url="/api/docs")
 app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
 
 db.init_db()
@@ -31,6 +39,45 @@ SSE_HEADERS = {
     "Connection": "keep-alive",
     "X-Accel-Buffering": "no",
 }
+
+AUTH_COOKIE = "maya_auth"
+PUBLIC_PATHS = {"/login", "/favicon.svg", "/api/health", "/api/login"}
+
+
+def _password() -> str:
+    return os.environ.get("MAYA_PASSWORD") or os.environ.get("OPENCLAUDE_PASSWORD") or ""
+
+
+def _auth_token(password: str) -> str:
+    return hmac.new(password.encode("utf-8"), b"maya-auth-v1", hashlib.sha256).hexdigest()
+
+
+def _authenticated(request: Request) -> bool:
+    password = _password()
+    if not password:
+        return True
+    token = request.cookies.get(AUTH_COOKIE) or ""
+    return hmac.compare_digest(token, _auth_token(password))
+
+
+def _is_https(request: Request) -> bool:
+    forwarded = request.headers.get("x-forwarded-proto", "")
+    return request.url.scheme == "https" or forwarded.split(",")[0].strip() == "https"
+
+
+@app.middleware("http")
+async def password_gate(request: Request, call_next):
+    path = request.url.path
+    if (
+        not _password()
+        or path in PUBLIC_PATHS
+        or path.startswith("/static/")
+        or _authenticated(request)
+    ):
+        return await call_next(request)
+    if path.startswith("/api/"):
+        return JSONResponse({"detail": "Please sign in."}, status_code=401)
+    return RedirectResponse("/login", status_code=303)
 
 
 def sse(payload: dict) -> str:
@@ -47,30 +94,48 @@ def provider_public(provider: dict) -> dict:
     }
 
 
-def make_title(content: str) -> str:
-    flat = " ".join(content.split())
-    return flat if len(flat) <= 60 else flat[:57].rstrip() + "..."
+def make_title(content: str, attachments: list[dict] | None = None) -> str:
+    if content:
+        flat = " ".join(content.split())
+        return flat if len(flat) <= 60 else flat[:57].rstrip() + "..."
+    for attachment in attachments or []:
+        if not attachment_utils.is_image(attachment) and attachment.get("name"):
+            return attachment["name"][:60]
+    return "Image"
+
+
+def _image_part(attachment: dict, kind: str) -> dict:
+    if kind == "anthropic":
+        return {
+            "type": "image",
+            "source": {
+                "type": "base64",
+                "media_type": attachment["media_type"],
+                "data": attachment["data"],
+            },
+        }
+    return {
+        "type": "image_url",
+        "image_url": {"url": f"data:{attachment['media_type']};base64,{attachment['data']}"},
+    }
 
 
 def _user_content(content: str, attachments: list[dict], kind: str):
-    if not attachments:
-        return content
-    if kind == "anthropic":
-        parts = [
-            {
-                "type": "image",
-                "source": {"type": "base64", "media_type": a["media_type"], "data": a["data"]},
-            }
-            for a in attachments
-        ]
-    else:
-        parts = [
-            {"type": "image_url", "image_url": {"url": f"data:{a['media_type']};base64,{a['data']}"}}
-            for a in attachments
-        ]
-    if content:
+    parts: list[dict] = []
+    for attachment in attachments:
+        if attachment_utils.is_image(attachment):
+            parts.append(_image_part(attachment, kind))
+        else:
+            parts.append({"type": "text", "text": attachment_utils.text_block(attachment)})
+    if parts and content:
         parts.append({"type": "text", "text": content})
-    return parts
+    return parts if parts else content
+
+
+def _as_parts(value) -> list[dict]:
+    if isinstance(value, str):
+        return [{"type": "text", "text": value}] if value else []
+    return list(value)
 
 
 def history_payload(conv_id: str, kind: str) -> list[dict]:
@@ -78,14 +143,18 @@ def history_payload(conv_id: str, kind: str) -> list[dict]:
     for message in db.msg_list(conv_id):
         role = message["role"]
         content = message["content"]
-        value = _user_content(content, message.get("attachments") or [], kind) if role == "user" else content
-        if (
-            merged
-            and merged[-1]["role"] == role
-            and isinstance(value, str)
-            and isinstance(merged[-1]["content"], str)
-        ):
-            merged[-1]["content"] += "\n\n" + content
+        value = (
+            _user_content(content, message.get("attachments") or [], kind)
+            if role == "user"
+            else content
+        )
+        if merged and merged[-1]["role"] == role:
+            current = value
+            previous = merged[-1]["content"]
+            if isinstance(current, str) and isinstance(previous, str):
+                merged[-1]["content"] = previous + "\n\n" + current
+            else:
+                merged[-1]["content"] = _as_parts(previous) + _as_parts(current)
         else:
             merged.append({"role": role, "content": value})
     return merged
@@ -154,6 +223,41 @@ def favicon() -> FileResponse:
     return FileResponse(STATIC_DIR / "favicon.svg")
 
 
+@app.get("/login", include_in_schema=False)
+def login_page(request: Request):
+    if not _password() or _authenticated(request):
+        return RedirectResponse("/", status_code=303)
+    return FileResponse(STATIC_DIR / "login.html")
+
+
+@app.post("/api/login")
+async def login(payload: LoginIn, request: Request) -> JSONResponse:
+    password = _password()
+    if not password:
+        raise HTTPException(400, "Password login is not enabled on this server.")
+    if not hmac.compare_digest(payload.password, password):
+        await asyncio.sleep(0.4)
+        raise HTTPException(401, "Wrong password.")
+    response = JSONResponse({"ok": True})
+    response.set_cookie(
+        AUTH_COOKIE,
+        _auth_token(password),
+        httponly=True,
+        samesite="lax",
+        secure=_is_https(request),
+        max_age=60 * 60 * 24 * 30,
+        path="/",
+    )
+    return response
+
+
+@app.post("/api/logout")
+def logout() -> JSONResponse:
+    response = JSONResponse({"ok": True})
+    response.delete_cookie(AUTH_COOKIE, path="/")
+    return response
+
+
 @app.get("/api/health")
 def health() -> dict:
     return {"status": "ok"}
@@ -163,7 +267,10 @@ def health() -> dict:
 
 @app.get("/api/settings")
 def get_settings() -> dict:
-    return {"system_prompt": db.setting_get("system_prompt")}
+    return {
+        "system_prompt": db.setting_get("system_prompt"),
+        "password_protected": bool(_password()),
+    }
 
 
 @app.patch("/api/settings")
@@ -268,7 +375,10 @@ def delete_conversation(conv_id: str) -> None:
 @app.post("/api/chat")
 async def chat(payload: ChatIn) -> StreamingResponse:
     content = payload.content.strip()
-    attachments = [a.model_dump() for a in payload.attachments]
+    try:
+        attachments = attachment_utils.normalize([a.model_dump() for a in payload.attachments])
+    except attachment_utils.AttachmentError as exc:
+        raise HTTPException(400, str(exc)) from exc
     if not content and not attachments:
         raise HTTPException(400, "Message cannot be empty.")
     provider = require_provider(payload.provider_id)
@@ -281,7 +391,7 @@ async def chat(payload: ChatIn) -> StreamingResponse:
 
     created = False
     if conv is None:
-        conv = db.conv_create(make_title(content) if content else "Image", payload.provider_id, payload.model)
+        conv = db.conv_create(make_title(content, attachments), payload.provider_id, payload.model)
         created = True
 
     user_message = db.msg_add(conv["id"], "user", content, attachments=attachments)
@@ -319,3 +429,53 @@ async def regenerate(conv_id: str, payload: RegenerateIn) -> StreamingResponse:
         media_type="text/event-stream",
         headers=SSE_HEADERS,
     )
+
+
+# --- image generation ----------------------------------------------------------------
+
+@app.post("/api/images")
+async def generate_image(payload: ImageIn) -> dict:
+    prompt = payload.prompt.strip()
+    if not prompt:
+        raise HTTPException(400, "Describe the image you want.")
+
+    conv = None
+    if payload.conversation_id:
+        conv = db.conv_get(payload.conversation_id)
+        if not conv:
+            raise HTTPException(404, "Conversation not found.")
+    created = False
+    if conv is None:
+        conv = db.conv_create(make_title(prompt), payload.provider_id, payload.model)
+        created = True
+
+    try:
+        data, media_type = await images.generate_image(prompt)
+    except ProviderError as exc:
+        if created:
+            db.conv_delete(conv["id"])
+        raise HTTPException(502, str(exc)) from exc
+
+    user_message = db.msg_add(conv["id"], "user", prompt)
+    stamp = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S")
+    extension = {"image/jpeg": "jpg", "image/webp": "webp"}.get(media_type, "png")
+    attachment = {
+        "media_type": media_type,
+        "data": base64.b64encode(data).decode("ascii"),
+        "name": f"maya-{stamp}.{extension}",
+    }
+    message = db.msg_add(
+        conv["id"], "assistant", f"Here is your image: {prompt}", attachments=[attachment]
+    )
+
+    if payload.provider_id:
+        conv = db.conv_update(conv["id"], {"provider_id": payload.provider_id, "model": payload.model})
+    else:
+        conv = db.conv_get(conv["id"])
+
+    return {
+        "conversation": conv,
+        "user_message": user_message,
+        "message": message,
+        "created": created,
+    }
