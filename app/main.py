@@ -44,14 +44,42 @@ def make_title(content: str) -> str:
     return flat if len(flat) <= 60 else flat[:57].rstrip() + "..."
 
 
-def history_payload(conv_id: str) -> list[dict]:
+def _user_content(content: str, attachments: list[dict], kind: str):
+    if not attachments:
+        return content
+    if kind == "anthropic":
+        parts = [
+            {
+                "type": "image",
+                "source": {"type": "base64", "media_type": a["media_type"], "data": a["data"]},
+            }
+            for a in attachments
+        ]
+    else:
+        parts = [
+            {"type": "image_url", "image_url": {"url": f"data:{a['media_type']};base64,{a['data']}"}}
+            for a in attachments
+        ]
+    if content:
+        parts.append({"type": "text", "text": content})
+    return parts
+
+
+def history_payload(conv_id: str, kind: str) -> list[dict]:
     merged: list[dict] = []
     for message in db.msg_list(conv_id):
-        role, content = message["role"], message["content"]
-        if merged and merged[-1]["role"] == role:
+        role = message["role"]
+        content = message["content"]
+        value = _user_content(content, message.get("attachments") or [], kind) if role == "user" else content
+        if (
+            merged
+            and merged[-1]["role"] == role
+            and isinstance(value, str)
+            and isinstance(merged[-1]["content"], str)
+        ):
             merged[-1]["content"] += "\n\n" + content
         else:
-            merged.append({"role": role, "content": content})
+            merged.append({"role": role, "content": value})
     return merged
 
 
@@ -63,33 +91,37 @@ async def stream_reply(
     meta: dict,
 ) -> "asyncio.AsyncIterator[str]":
     partial = ""
+    usage = None
     stream_fn = providers.stream_anthropic if provider["kind"] == "anthropic" else providers.stream_openai
     try:
         yield sse({"type": "meta", **meta})
         system_prompt = db.setting_get("system_prompt")
-        async for text in stream_fn(
+        async for event in stream_fn(
             base_url=provider["base_url"],
             api_key=provider["api_key"],
             model=model,
             system=system_prompt,
             messages=history,
         ):
-            partial += text
-            yield sse({"type": "delta", "text": text})
+            if event["type"] == "text":
+                partial += event["text"]
+                yield sse({"type": "delta", "text": event["text"]})
+            elif event["type"] == "usage":
+                usage = event["usage"]
 
-        message = db.msg_add(conv["id"], "assistant", partial, model=model)
+        message = db.msg_add(conv["id"], "assistant", partial, model=model, usage=usage)
         yield sse({"type": "done", "message": message})
     except (asyncio.CancelledError, GeneratorExit):
         if partial:
-            db.msg_add(conv["id"], "assistant", partial, model=model)
+            db.msg_add(conv["id"], "assistant", partial, model=model, usage=usage)
         raise
     except ProviderError as exc:
         if partial:
-            db.msg_add(conv["id"], "assistant", partial, model=model)
+            db.msg_add(conv["id"], "assistant", partial, model=model, usage=usage)
         yield sse({"type": "error", "message": str(exc)})
     except Exception as exc:  # noqa: BLE001 - surface unexpected failures to the client
         if partial:
-            db.msg_add(conv["id"], "assistant", partial, model=model)
+            db.msg_add(conv["id"], "assistant", partial, model=model, usage=usage)
         yield sse({"type": "error", "message": f"Unexpected error: {exc}"})
 
 
@@ -179,8 +211,8 @@ async def provider_models(provider_id: str) -> dict:
 # --- conversations ---------------------------------------------------------------
 
 @app.get("/api/conversations")
-def list_conversations() -> list[dict]:
-    return db.conv_list()
+def list_conversations(q: str = "") -> list[dict]:
+    return db.conv_list(q.strip())
 
 
 @app.get("/api/conversations/{conv_id}")
@@ -212,7 +244,8 @@ def delete_conversation(conv_id: str) -> None:
 @app.post("/api/chat")
 async def chat(payload: ChatIn) -> StreamingResponse:
     content = payload.content.strip()
-    if not content:
+    attachments = [a.model_dump() for a in payload.attachments]
+    if not content and not attachments:
         raise HTTPException(400, "Message cannot be empty.")
     provider = require_provider(payload.provider_id)
 
@@ -224,12 +257,12 @@ async def chat(payload: ChatIn) -> StreamingResponse:
 
     created = False
     if conv is None:
-        conv = db.conv_create(make_title(content), payload.provider_id, payload.model)
+        conv = db.conv_create(make_title(content) if content else "Image", payload.provider_id, payload.model)
         created = True
 
-    user_message = db.msg_add(conv["id"], "user", content)
+    user_message = db.msg_add(conv["id"], "user", content, attachments=attachments)
     conv = db.conv_update(conv["id"], {"provider_id": payload.provider_id, "model": payload.model})
-    history = history_payload(conv["id"])
+    history = history_payload(conv["id"], provider["kind"])
 
     meta = {"conversation": conv, "user_message": user_message, "created": created}
     return StreamingResponse(
@@ -254,7 +287,7 @@ async def regenerate(conv_id: str, payload: RegenerateIn) -> StreamingResponse:
     messages = db.msg_list(conv_id)
     if not messages or messages[-1]["role"] != "user":
         raise HTTPException(400, "Nothing to regenerate.")
-    history = history_payload(conv_id)
+    history = history_payload(conv_id, provider["kind"])
 
     meta = {"conversation": conv, "created": False}
     return StreamingResponse(

@@ -1,3 +1,4 @@
+import json
 import os
 import sqlite3
 import uuid
@@ -33,6 +34,8 @@ CREATE TABLE IF NOT EXISTS messages (
     role TEXT NOT NULL CHECK (role IN ('user', 'assistant')),
     content TEXT NOT NULL,
     model TEXT,
+    attachments TEXT NOT NULL DEFAULT '[]',
+    usage TEXT,
     created_at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_messages_conversation
@@ -64,9 +67,17 @@ def connect():
         conn.close()
 
 
+def _ensure_column(conn: sqlite3.Connection, table: str, column: str, ddl: str) -> None:
+    columns = {row["name"] for row in conn.execute(f"PRAGMA table_info({table})")}
+    if column not in columns:
+        conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {ddl}")
+
+
 def init_db() -> None:
     with connect() as conn:
         conn.executescript(SCHEMA)
+        _ensure_column(conn, "messages", "attachments", "TEXT NOT NULL DEFAULT '[]'")
+        _ensure_column(conn, "messages", "usage", "TEXT")
 
 
 def _row(row) -> dict | None:
@@ -142,11 +153,20 @@ def provider_delete(provider_id: str) -> bool:
 
 # --- conversations ----------------------------------------------------------
 
-def conv_list() -> list[dict]:
+def conv_list(query: str = "") -> list[dict]:
     with connect() as conn:
-        rows = conn.execute(
-            "SELECT * FROM conversations ORDER BY updated_at DESC"
-        ).fetchall()
+        if query:
+            like = f"%{query}%"
+            rows = conn.execute(
+                "SELECT * FROM conversations c WHERE c.title LIKE ? OR EXISTS ("
+                "SELECT 1 FROM messages m WHERE m.conversation_id = c.id AND m.content LIKE ?"
+                ") ORDER BY c.updated_at DESC",
+                (like, like),
+            ).fetchall()
+        else:
+            rows = conn.execute(
+                "SELECT * FROM conversations ORDER BY updated_at DESC"
+            ).fetchall()
     return [dict(r) for r in rows]
 
 
@@ -200,6 +220,19 @@ def conv_delete(conv_id: str) -> bool:
 
 # --- messages ---------------------------------------------------------------
 
+def _msg_public(row) -> dict:
+    msg = dict(row)
+    try:
+        msg["attachments"] = json.loads(msg.get("attachments") or "[]")
+    except json.JSONDecodeError:
+        msg["attachments"] = []
+    try:
+        msg["usage"] = json.loads(msg["usage"]) if msg.get("usage") else None
+    except json.JSONDecodeError:
+        msg["usage"] = None
+    return msg
+
+
 def msg_list(conv_id: str) -> list[dict]:
     with connect() as conn:
         rows = conn.execute(
@@ -207,29 +240,38 @@ def msg_list(conv_id: str) -> list[dict]:
             "ORDER BY created_at, rowid",
             (conv_id,),
         ).fetchall()
-    return [dict(r) for r in rows]
+    return [_msg_public(r) for r in rows]
 
 
-def msg_add(conv_id: str, role: str, content: str, model: str | None = None) -> dict:
+def msg_add(
+    conv_id: str,
+    role: str,
+    content: str,
+    model: str | None = None,
+    attachments: list[dict] | None = None,
+    usage: dict | None = None,
+) -> dict:
     msg = {
         "id": new_id(),
         "conversation_id": conv_id,
         "role": role,
         "content": content,
         "model": model,
+        "attachments": json.dumps(attachments or []),
+        "usage": json.dumps(usage) if usage else None,
         "created_at": now(),
     }
     with connect() as conn:
         conn.execute(
-            "INSERT INTO messages(id, conversation_id, role, content, model, created_at) "
-            "VALUES(:id, :conversation_id, :role, :content, :model, :created_at)",
+            "INSERT INTO messages(id, conversation_id, role, content, model, attachments, usage, created_at) "
+            "VALUES(:id, :conversation_id, :role, :content, :model, :attachments, :usage, :created_at)",
             msg,
         )
         conn.execute(
             "UPDATE conversations SET updated_at = ? WHERE id = ?",
             (msg["created_at"], conv_id),
         )
-    return msg
+    return _msg_public(msg)
 
 
 def msg_delete_trailing_assistant(conv_id: str) -> int:

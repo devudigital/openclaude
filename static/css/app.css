@@ -194,6 +194,42 @@ input, textarea, select {
 .conv-item:hover .conv-del { display: inline-flex; }
 .conv-del:hover { background: var(--border); color: var(--danger); }
 
+.sidebar-search {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  margin: 0 4px 10px;
+  padding: 7px 10px;
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  background: var(--bg-elevated);
+  color: var(--text-faint);
+}
+
+.sidebar-search input {
+  flex: 1;
+  min-width: 0;
+  border: none;
+  outline: none;
+  background: transparent;
+  font-size: 13.5px;
+  color: var(--text);
+}
+
+.sidebar-search input::placeholder { color: var(--text-faint); }
+
+.conv-rename-input {
+  flex: 1;
+  min-width: 0;
+  border: 1px solid var(--accent);
+  border-radius: 6px;
+  background: var(--bg-elevated);
+  color: var(--text);
+  font-size: 14px;
+  padding: 2px 6px;
+  outline: none;
+}
+
 .sidebar-empty {
   padding: 18px 10px;
   color: var(--text-faint);
@@ -392,6 +428,26 @@ input, textarea, select {
 
 .msg-actions button:hover { background: var(--bg-hover); color: var(--text); }
 
+.msg-thumbs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 8px;
+}
+
+.msg-thumbs img {
+  max-width: 220px;
+  max-height: 220px;
+  border-radius: 10px;
+  display: block;
+}
+
+.msg-usage {
+  margin-top: 4px;
+  color: var(--text-faint);
+  font-size: 11.5px;
+}
+
 .msg-error {
   border: 1px solid color-mix(in srgb, var(--danger) 40%, transparent);
   background: color-mix(in srgb, var(--danger) 7%, transparent);
@@ -566,13 +622,56 @@ html[data-theme="dark"] .composer { box-shadow: 0 8px 30px rgba(0, 0, 0, 0.25); 
 
 .composer textarea::placeholder { color: var(--text-faint); }
 
+.composer-attachments {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 4px 0 8px;
+}
+
+.attach-chip {
+  position: relative;
+  width: 64px;
+  height: 64px;
+  border-radius: 10px;
+  overflow: hidden;
+  border: 1px solid var(--border);
+}
+
+.attach-chip img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+.attach-remove {
+  position: absolute;
+  top: 2px;
+  right: 2px;
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  background: rgba(0, 0, 0, 0.55);
+  color: #fff;
+  font-size: 12px;
+  line-height: 1;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
 .composer-bar {
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  gap: 10px;
+  justify-content: flex-start;
+  gap: 8px;
   margin-top: 4px;
 }
+
+.attach-btn { width: 30px; height: 30px; flex: 0 0 auto; }
+
+.send-btn { margin-left: auto; }
 
 .model-btn {
   display: inline-flex;

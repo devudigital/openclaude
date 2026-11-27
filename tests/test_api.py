@@ -12,7 +12,7 @@ def parse_sse(response):
     return events
 
 
-def fake_stream(chunks, captured=None, error=None):
+def fake_stream(chunks, captured=None, error=None, usage=None):
     async def _stream(*, base_url, api_key, model, system, messages, **kwargs):
         if captured is not None:
             captured.update(
@@ -23,14 +23,16 @@ def fake_stream(chunks, captured=None, error=None):
                 messages=messages,
             )
         for chunk in chunks:
-            yield chunk
+            yield {"type": "text", "text": chunk}
+        if usage is not None:
+            yield {"type": "usage", "usage": usage}
         if error is not None:
             raise error
 
     return _stream
 
 
-def chat(client, provider, content, conversation_id=None, model="mock-model"):
+def chat(client, provider, content, conversation_id=None, model="mock-model", attachments=None):
     payload = {
         "content": content,
         "provider_id": provider["id"],
@@ -38,6 +40,8 @@ def chat(client, provider, content, conversation_id=None, model="mock-model"):
     }
     if conversation_id:
         payload["conversation_id"] = conversation_id
+    if attachments:
+        payload["attachments"] = attachments
     with client.stream("POST", "/api/chat", json=payload) as resp:
         assert resp.status_code == 200
         return parse_sse(resp)
@@ -216,6 +220,64 @@ def test_regenerate_replaces_last_reply(client, provider, monkeypatch):
     messages = client.get(f"/api/conversations/{conv_id}").json()["messages"]
     assistants = [m for m in messages if m["role"] == "assistant"]
     assert [m["content"] for m in assistants] == ["regenerated"]
+
+
+def test_chat_attachments_become_image_blocks(client, provider, monkeypatch):
+    captured = {}
+    monkeypatch.setattr(
+        providers, "stream_openai", fake_stream(["looks good"], captured=captured)
+    )
+    attachment = {"media_type": "image/png", "data": "aGVsbG8="}
+
+    events = chat(client, provider, "what is in this image?", attachments=[attachment])
+
+    assert events[0]["user_message"]["attachments"] == [attachment]
+    user_turn = captured["messages"][0]["content"]
+    assert isinstance(user_turn, list)
+    assert user_turn[0]["image_url"]["url"] == "data:image/png;base64,aGVsbG8="
+    assert user_turn[-1] == {"type": "text", "text": "what is in this image?"}
+
+    conv_id = events[0]["conversation"]["id"]
+    stored = client.get(f"/api/conversations/{conv_id}").json()["messages"][0]
+    assert stored["attachments"] == [attachment]
+
+
+def test_attachment_only_message_is_allowed(client, provider, monkeypatch):
+    monkeypatch.setattr(providers, "stream_openai", fake_stream(["ok"]))
+    events = chat(
+        client,
+        provider,
+        "",
+        attachments=[{"media_type": "image/jpeg", "data": "aGVsbG8="}],
+    )
+    assert events[0]["conversation"]["title"] == "Image"
+    assert events[-1]["type"] == "done"
+
+
+def test_chat_usage_is_streamed_and_saved(client, provider, monkeypatch):
+    usage = {"prompt_tokens": 12, "completion_tokens": 34}
+    monkeypatch.setattr(
+        providers, "stream_openai", fake_stream(["hi"], usage=usage)
+    )
+    events = chat(client, provider, "count tokens")
+    assert events[-1]["type"] == "done"
+    assert events[-1]["message"]["usage"] == usage
+
+    conv_id = events[0]["conversation"]["id"]
+    messages = client.get(f"/api/conversations/{conv_id}").json()["messages"]
+    assert messages[-1]["usage"] == usage
+
+
+def test_search_conversations(client, provider, monkeypatch):
+    monkeypatch.setattr(providers, "stream_openai", fake_stream(["ok"]))
+    chat(client, provider, "alpha unique zebra question")
+    chat(client, provider, "beta other topic")
+
+    titles = [c["title"] for c in client.get("/api/conversations", params={"q": "zebra"}).json()]
+    assert titles == ["alpha unique zebra question"]
+
+    titles = [c["title"] for c in client.get("/api/conversations", params={"q": "other"}).json()]
+    assert titles == ["beta other topic"]
 
 
 def test_conversation_rename_and_delete(client, provider, monkeypatch):

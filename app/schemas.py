@@ -3,11 +3,17 @@ from typing import Literal
 from pydantic import BaseModel, Field
 
 
+class AttachmentIn(BaseModel):
+    media_type: Literal["image/png", "image/jpeg", "image/webp", "image/gif"]
+    data: str = Field(min_length=1, max_length=7_000_000)
+
+
 class ChatIn(BaseModel):
     conversation_id: str | None = None
-    content: str = Field(min_length=1, max_length=200_000)
+    content: str = Field(default="", max_length=200_000)
     provider_id: str
     model: str = Field(min_length=1)
+    attachments: list[AttachmentIn] = Field(default_factory=list, max_length=4)
 
 
 class RegenerateIn(BaseModel):

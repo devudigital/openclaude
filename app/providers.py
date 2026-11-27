@@ -84,7 +84,7 @@ async def _raise_for_status(response: httpx.Response) -> None:
 
 async def stream_anthropic(
     *, base_url: str, api_key: str, model: str, system: str, messages: list[dict], max_tokens: int = 4096
-) -> AsyncIterator[str]:
+) -> AsyncIterator[dict]:
     body = {
         "model": model,
         "max_tokens": max_tokens,
@@ -94,6 +94,7 @@ async def stream_anthropic(
     if system:
         body["system"] = system
 
+    usage: dict = {}
     async with _client(TIMEOUT) as client:
         try:
             async with client.stream(
@@ -111,20 +112,71 @@ async def stream_anthropic(
                     except json.JSONDecodeError:
                         continue
                     event_type = event.get("type")
-                    if event_type == "content_block_delta":
+                    if event_type == "message_start":
+                        message_usage = (event.get("message") or {}).get("usage") or {}
+                        if message_usage.get("input_tokens") is not None:
+                            usage["prompt_tokens"] = message_usage["input_tokens"]
+                    elif event_type == "content_block_delta":
                         delta = event.get("delta") or {}
                         if delta.get("type") == "text_delta" and delta.get("text"):
-                            yield delta["text"]
+                            yield {"type": "text", "text": delta["text"]}
+                    elif event_type == "message_delta":
+                        delta_usage = event.get("usage") or {}
+                        if delta_usage.get("output_tokens") is not None:
+                            usage["completion_tokens"] = delta_usage["output_tokens"]
                     elif event_type == "error":
                         error = event.get("error") or {}
                         raise ProviderError(error.get("message") or "Anthropic stream error")
         except httpx.TransportError as exc:
             raise _connection_error(base_url, exc) from exc
 
+    if usage:
+        yield {"type": "usage", "usage": usage}
+
+
+async def _openai_stream_once(
+    client: httpx.AsyncClient, url: str, body: dict, headers: dict
+) -> AsyncIterator[dict]:
+    usage: dict | None = None
+    async with client.stream("POST", url, json=body, headers=headers) as response:
+        await _raise_for_status(response)
+        async for line in response.aiter_lines():
+            if not line.startswith("data:"):
+                continue
+            payload = line[len("data:"):].strip()
+            if not payload:
+                continue
+            if payload == "[DONE]":
+                break
+            try:
+                event = json.loads(payload)
+            except json.JSONDecodeError:
+                continue
+            if event.get("error"):
+                error = event["error"]
+                message = error.get("message") if isinstance(error, dict) else str(error)
+                raise ProviderError(message or "Provider stream error")
+            chunk_usage = event.get("usage")
+            if chunk_usage:
+                usage = {
+                    "prompt_tokens": chunk_usage.get("prompt_tokens"),
+                    "completion_tokens": chunk_usage.get("completion_tokens"),
+                }
+            choices = event.get("choices") or []
+            if not choices:
+                continue
+            delta = choices[0].get("delta") or {}
+            text = delta.get("content")
+            if text:
+                yield {"type": "text", "text": text}
+
+    if usage:
+        yield {"type": "usage", "usage": usage}
+
 
 async def stream_openai(
     *, base_url: str, api_key: str, model: str, system: str, messages: list[dict], max_tokens: int = 4096
-) -> AsyncIterator[str]:
+) -> AsyncIterator[dict]:
     payload_messages = ([{"role": "system", "content": system}] if system else []) + messages
     body = {
         "model": model,
@@ -132,36 +184,22 @@ async def stream_openai(
         "stream": True,
         "max_tokens": max_tokens,
     }
+    url = _openai_chat_url(base_url)
+    headers = _openai_headers(api_key)
 
     async with _client(TIMEOUT) as client:
         try:
-            async with client.stream(
-                "POST", _openai_chat_url(base_url), json=body, headers=_openai_headers(api_key)
-            ) as response:
-                await _raise_for_status(response)
-                async for line in response.aiter_lines():
-                    if not line.startswith("data:"):
-                        continue
-                    payload = line[len("data:"):].strip()
-                    if not payload:
-                        continue
-                    if payload == "[DONE]":
-                        break
-                    try:
-                        event = json.loads(payload)
-                    except json.JSONDecodeError:
-                        continue
-                    if event.get("error"):
-                        error = event["error"]
-                        message = error.get("message") if isinstance(error, dict) else str(error)
-                        raise ProviderError(message or "Provider stream error")
-                    choices = event.get("choices") or []
-                    if not choices:
-                        continue
-                    delta = choices[0].get("delta") or {}
-                    text = delta.get("content")
-                    if text:
-                        yield text
+            try:
+                async for event in _openai_stream_once(
+                    client, url, {**body, "stream_options": {"include_usage": True}}, headers
+                ):
+                    yield event
+            except ProviderError as exc:
+                # Older OpenAI-compatible servers reject stream_options; retry without it.
+                if exc.status != 400:
+                    raise
+                async for event in _openai_stream_once(client, url, body, headers):
+                    yield event
         except httpx.TransportError as exc:
             raise _connection_error(base_url, exc) from exc
 

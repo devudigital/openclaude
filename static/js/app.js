@@ -8,6 +8,7 @@ const el = {
   sidebar: $("#sidebar"),
   sidebarBackdrop: $("#sidebar-backdrop"),
   convList: $("#conv-list"),
+  convSearch: $("#conv-search"),
   newChatBtn: $("#new-chat-btn"),
   settingsBtn: $("#settings-btn"),
   themeBtn: $("#theme-btn"),
@@ -16,6 +17,7 @@ const el = {
   sidebarClose: $("#sidebar-close"),
   chatTitle: $("#chat-title"),
   deleteChatBtn: $("#delete-chat-btn"),
+  exportChatBtn: $("#export-chat-btn"),
   chatScroll: $("#chat-scroll"),
   emptyState: $("#empty-state"),
   greeting: $("#greeting"),
@@ -23,6 +25,9 @@ const el = {
   composer: $("#composer"),
   input: $("#input"),
   sendBtn: $("#send-btn"),
+  attachBtn: $("#attach-btn"),
+  fileInput: $("#file-input"),
+  attachmentsBox: $("#attachments"),
   modelBtn: $("#model-btn"),
   modelLabel: $("#model-label"),
   modelPopover: $("#model-popover"),
@@ -52,7 +57,12 @@ const state = {
   selection: null,     // { providerId, model, label }
   pinned: true,
   editingProviderId: null,
+  searchQuery: "",
+  attachments: [],     // { mediaType, data, dataUrl, name }
 };
+
+const MAX_IMAGES = 4;
+const MAX_IMAGE_BYTES = 5 * 1024 * 1024;
 
 const STORAGE = {
   theme: "openclaude.theme",
@@ -178,8 +188,35 @@ function renderSidebar() {
   if (!state.conversations.length) {
     const empty = document.createElement("div");
     empty.className = "sidebar-empty";
-    empty.textContent = "No conversations yet";
+    empty.textContent = state.searchQuery ? "No matching chats" : "No conversations yet";
     el.convList.append(empty);
+    return;
+  }
+
+  const renderItem = (conv) => {
+    const item = document.createElement("button");
+    item.type = "button";
+    item.className = "conv-item" + (state.current?.id === conv.id ? " active" : "");
+    item.dataset.id = conv.id;
+
+    const title = document.createElement("span");
+    title.className = "conv-title";
+    title.textContent = conv.title;
+    title.title = "Double-click to rename";
+
+    const del = document.createElement("span");
+    del.className = "conv-del";
+    del.setAttribute("role", "button");
+    del.setAttribute("aria-label", "Delete conversation");
+    del.innerHTML =
+      '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M3 6h18M8 6V4a1 1 0 0 1 1-1h6a1 1 0 0 1 1 1v2M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6M10 11v6M14 11v6"/></svg>';
+
+    item.append(title, del);
+    el.convList.append(item);
+  };
+
+  if (state.searchQuery) {
+    state.conversations.forEach(renderItem);
     return;
   }
 
@@ -195,37 +232,65 @@ function renderSidebar() {
     heading.className = "conv-group";
     heading.textContent = label;
     el.convList.append(heading);
-
-    for (const conv of items) {
-      const item = document.createElement("button");
-      item.type = "button";
-      item.className = "conv-item" + (state.current?.id === conv.id ? " active" : "");
-      item.dataset.id = conv.id;
-
-      const title = document.createElement("span");
-      title.className = "conv-title";
-      title.textContent = conv.title;
-
-      const del = document.createElement("span");
-      del.className = "conv-del";
-      del.setAttribute("role", "button");
-      del.setAttribute("aria-label", "Delete conversation");
-      del.innerHTML =
-        '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M3 6h18M8 6V4a1 1 0 0 1 1-1h6a1 1 0 0 1 1 1v2M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6M10 11v6M14 11v6"/></svg>';
-
-      item.append(title, del);
-      el.convList.append(item);
-    }
+    items.forEach(renderItem);
   }
 }
 
 async function loadConversations() {
+  state.searchQuery = el.convSearch.value.trim();
   try {
-    state.conversations = await api("/api/conversations");
+    const qs = state.searchQuery ? `?q=${encodeURIComponent(state.searchQuery)}` : "";
+    state.conversations = await api(`/api/conversations${qs}`);
     renderSidebar();
   } catch (err) {
     toast(err.message);
   }
+}
+
+function startRename(item, titleEl) {
+  const conv = state.conversations.find((c) => c.id === item.dataset.id);
+  if (!conv) return;
+
+  const input = document.createElement("input");
+  input.className = "conv-rename-input";
+  input.value = conv.title;
+  input.maxLength = 200;
+  titleEl.replaceWith(input);
+  input.focus();
+  input.select();
+
+  let done = false;
+  const finish = async (commit) => {
+    if (done) return;
+    done = true;
+    const value = input.value.trim();
+    if (commit && value && value !== conv.title) {
+      try {
+        const updated = await api(`/api/conversations/${conv.id}`, {
+          method: "PATCH",
+          body: JSON.stringify({ title: value }),
+        });
+        conv.title = updated.title;
+        if (state.current?.id === conv.id) {
+          state.current.title = updated.title;
+          el.chatTitle.textContent = updated.title;
+        }
+      } catch (err) {
+        toast(err.message);
+      }
+    }
+    renderSidebar();
+  };
+
+  input.addEventListener("keydown", (event) => {
+    if (event.key === "Enter") {
+      event.preventDefault();
+      finish(true);
+    } else if (event.key === "Escape") {
+      finish(false);
+    }
+  });
+  input.addEventListener("blur", () => finish(true));
 }
 
 /* ---------- messages ---------- */
@@ -244,20 +309,39 @@ function renderMessages(messages) {
   const lastAssistantIndex = messages.findLastIndex((m) => m.role === "assistant");
   messages.forEach((message, index) => {
     if (message.role === "user") {
-      appendUserMessage(message.content);
+      appendUserMessage(message);
     } else {
-      appendAssistantMessage(message.content, index === lastAssistantIndex);
+      appendAssistantMessage(message, index === lastAssistantIndex);
     }
   });
   scrollToBottom(true);
 }
 
-function appendUserMessage(text) {
+function renderThumbs(attachments) {
+  const thumbs = document.createElement("div");
+  thumbs.className = "msg-thumbs";
+  for (const att of attachments) {
+    const img = document.createElement("img");
+    img.src = att.dataUrl || `data:${att.media_type};base64,${att.data}`;
+    img.alt = "image attachment";
+    thumbs.append(img);
+  }
+  return thumbs;
+}
+
+function appendUserMessage(message) {
   const wrap = document.createElement("div");
   wrap.className = "msg user";
   const body = document.createElement("div");
   body.className = "msg-body";
-  body.textContent = text;
+  if (message.content) {
+    const text = document.createElement("div");
+    text.className = "msg-text";
+    text.textContent = message.content;
+    body.append(text);
+  }
+  const attachments = message.attachments || [];
+  if (attachments.length) body.append(renderThumbs(attachments));
   wrap.append(body);
   el.messages.append(wrap);
   return wrap;
@@ -297,7 +381,20 @@ function pruneRegenerateButtons() {
   el.messages.querySelectorAll('[data-action="regenerate"]').forEach((btn) => btn.remove());
 }
 
-function appendAssistantMessage(text, isLatest) {
+function addUsage(wrap, usage) {
+  if (!usage) return;
+  const parts = [];
+  if (usage.prompt_tokens != null) parts.push(`${usage.prompt_tokens} in`);
+  if (usage.completion_tokens != null) parts.push(`${usage.completion_tokens} out`);
+  if (!parts.length) return;
+  const note = document.createElement("div");
+  note.className = "msg-usage";
+  note.textContent = `${parts.join(" · ")} tokens`;
+  wrap.append(note);
+}
+
+function appendAssistantMessage(message, isLatest) {
+  const text = message.content || "";
   const wrap = document.createElement("div");
   wrap.className = "msg assistant";
   const body = document.createElement("div");
@@ -305,6 +402,7 @@ function appendAssistantMessage(text, isLatest) {
   renderMarkdown(body, text);
   wrap.append(body);
   addMessageActions(wrap, text, isLatest);
+  addUsage(wrap, message.usage);
   el.messages.append(wrap);
   return wrap;
 }
@@ -322,7 +420,7 @@ function createStreamingBubble() {
 function finalizeStreamingBubble(bubble, text, isLatest = true) {
   bubble.wrap.classList.remove("streaming");
   renderMarkdown(bubble.body, text);
-  bubble.wrap.querySelectorAll(".msg-actions").forEach((node) => node.remove());
+  bubble.wrap.querySelectorAll(".msg-actions, .msg-usage").forEach((node) => node.remove());
   addMessageActions(bubble.wrap, text, isLatest);
 }
 
@@ -422,6 +520,7 @@ async function runStream(url, payload) {
           state.current = event.conversation;
           el.chatTitle.textContent = event.conversation.title;
           el.deleteChatBtn.hidden = false;
+          el.exportChatBtn.hidden = false;
           if (event.created) loadConversations();
           break;
         }
@@ -432,7 +531,9 @@ async function runStream(url, payload) {
         }
         case "done": {
           finished = true;
-          finalizeStreamingBubble(bubble, text || (event.message?.content ?? ""));
+          const message = event.message || {};
+          finalizeStreamingBubble(bubble, text || (message.content ?? ""));
+          addUsage(bubble.wrap, message.usage);
           scrollToBottom();
           break;
         }
@@ -510,7 +611,8 @@ function updateSendButton() {
 async function sendMessage() {
   if (state.streaming) return;
   const content = el.input.value.trim();
-  if (!content) return;
+  const attachments = state.attachments.slice();
+  if (!content && !attachments.length) return;
 
   if (!state.selection) {
     toast("Add a provider in Settings to choose a model.");
@@ -520,8 +622,10 @@ async function sendMessage() {
 
   closeModelPopover();
   pruneRegenerateButtons();
-  appendUserMessage(content);
+  appendUserMessage({ content, attachments });
   el.input.value = "";
+  state.attachments = [];
+  renderAttachments();
   autoGrow();
   setEmpty(false);
   state.pinned = true;
@@ -532,6 +636,7 @@ async function sendMessage() {
     content,
     provider_id: state.selection.providerId,
     model: state.selection.model,
+    attachments: attachments.map((a) => ({ media_type: a.mediaType, data: a.data })),
   });
 }
 
@@ -561,6 +666,7 @@ async function openConversation(convId) {
     state.current = data.conversation;
     el.chatTitle.textContent = state.current.title;
     el.deleteChatBtn.hidden = false;
+    el.exportChatBtn.hidden = false;
     renderMessages(data.messages);
     renderSidebar();
 
@@ -579,6 +685,7 @@ function newChat() {
   setEmpty(true);
   el.chatTitle.textContent = "New chat";
   el.deleteChatBtn.hidden = true;
+  el.exportChatBtn.hidden = true;
   renderSidebar();
   closeMobileSidebar();
   el.input.focus();
@@ -598,6 +705,32 @@ async function deleteConversation(convId) {
 
 async function deleteCurrentConversation() {
   if (state.current) await deleteConversation(state.current.id);
+}
+
+async function exportConversation() {
+  if (!state.current) return;
+  try {
+    const data = await api(`/api/conversations/${state.current.id}`);
+    const lines = [`# ${data.conversation.title}`, ""];
+    for (const message of data.messages) {
+      lines.push(`**${message.role === "user" ? "User" : "Assistant"}:**`, "");
+      if (message.content) lines.push(message.content, "");
+      for (const attachment of message.attachments || []) {
+        lines.push(`_Image attachment (${attachment.media_type})_`, "");
+      }
+    }
+    const blob = new Blob([lines.join("\n")], { type: "text/markdown;charset=utf-8" });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    const name = data.conversation.title.replace(/[\\/:*?"<>|]+/g, "_").slice(0, 60) || "conversation";
+    link.href = url;
+    link.download = `${name}.md`;
+    link.click();
+    URL.revokeObjectURL(url);
+    toast("Exported as Markdown");
+  } catch (err) {
+    toast(err.message);
+  }
 }
 
 /* ---------- providers and models ---------- */
@@ -951,6 +1084,63 @@ function closeMobileSidebar() {
   el.sidebarBackdrop.classList.remove("show");
 }
 
+/* ---------- attachments ---------- */
+
+function handleFiles() {
+  const files = Array.from(el.fileInput.files || []);
+  el.fileInput.value = "";
+  for (const file of files) {
+    if (state.attachments.length >= MAX_IMAGES) {
+      toast(`Up to ${MAX_IMAGES} images per message.`);
+      break;
+    }
+    if (!/^image\/(png|jpeg|webp|gif)$/.test(file.type)) {
+      toast("Only PNG, JPEG, WebP, or GIF images are supported.");
+      continue;
+    }
+    if (file.size > MAX_IMAGE_BYTES) {
+      toast("Images must be 5 MB or smaller.");
+      continue;
+    }
+    const reader = new FileReader();
+    reader.onload = () => {
+      const dataUrl = reader.result;
+      state.attachments.push({
+        mediaType: file.type,
+        data: dataUrl.split(",")[1],
+        dataUrl,
+        name: file.name,
+      });
+      renderAttachments();
+    };
+    reader.readAsDataURL(file);
+  }
+}
+
+function renderAttachments() {
+  el.attachmentsBox.innerHTML = "";
+  el.attachmentsBox.hidden = !state.attachments.length;
+  state.attachments.forEach((att, index) => {
+    const chip = document.createElement("div");
+    chip.className = "attach-chip";
+    const img = document.createElement("img");
+    img.src = att.dataUrl;
+    img.alt = att.name;
+    const remove = document.createElement("button");
+    remove.type = "button";
+    remove.className = "attach-remove";
+    remove.textContent = "×";
+    remove.setAttribute("aria-label", "Remove image");
+    remove.addEventListener("click", (event) => {
+      event.preventDefault();
+      state.attachments.splice(index, 1);
+      renderAttachments();
+    });
+    chip.append(img, remove);
+    el.attachmentsBox.append(chip);
+  });
+}
+
 /* ---------- composer ---------- */
 
 function autoGrow() {
@@ -971,6 +1161,7 @@ function bindEvents() {
   el.deleteChatBtn.addEventListener("click", deleteCurrentConversation);
 
   el.convList.addEventListener("click", (event) => {
+    if (event.target.closest(".conv-rename-input")) return;
     const del = event.target.closest(".conv-del");
     const item = event.target.closest(".conv-item");
     if (!item) return;
@@ -981,6 +1172,24 @@ function bindEvents() {
       openConversation(item.dataset.id);
     }
   });
+
+  el.convList.addEventListener("dblclick", (event) => {
+    const title = event.target.closest(".conv-title");
+    const item = event.target.closest(".conv-item");
+    if (!title || !item) return;
+    event.preventDefault();
+    startRename(item, title);
+  });
+
+  let searchTimer = null;
+  el.convSearch.addEventListener("input", () => {
+    clearTimeout(searchTimer);
+    searchTimer = setTimeout(loadConversations, 250);
+  });
+
+  el.exportChatBtn.addEventListener("click", exportConversation);
+  el.attachBtn.addEventListener("click", () => el.fileInput.click());
+  el.fileInput.addEventListener("change", handleFiles);
 
   el.composer.addEventListener("submit", (event) => {
     event.preventDefault();

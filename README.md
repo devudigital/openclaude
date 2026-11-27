@@ -9,11 +9,23 @@ An open-source, self-hosted Claude-style AI chat platform. Bring your own model 
 - **Streaming chat** with stop / regenerate / retry
 - **Multiple providers** — Anthropic Messages API + OpenAI-compatible endpoints, managed from the Settings UI
 - **Model picker** — models are fetched live from each provider
-- **Conversations** stored in SQLite with auto-titles and deletion
+- **Conversations** stored in SQLite with auto-titles, double-click rename, full-text search (titles and message content), Markdown export, and deletion
+- **Image attachments** — PNG / JPEG / WebP / GIF, up to 4 per message, sent to vision-capable models
+- **Token usage** — prompt / completion counts shown under each reply (when the provider reports them)
 - **Markdown rendering** with syntax highlighting and copy buttons (sanitized with DOMPurify)
 - **System prompt** configurable globally
 - **Dark / light theme**, responsive layout, keyboard-friendly composer (`Enter` to send, `Shift+Enter` for newline)
 - **Zero build step** — one FastAPI process serves both API and UI
+
+## Screenshots
+
+| Light | Dark |
+|---|---|
+| ![Chat in light mode](docs/screenshot-chat.png) | ![Chat in dark mode](docs/screenshot-dark.png) |
+
+| Code highlighting | Settings |
+|---|---|
+| ![Code blocks](docs/screenshot-code.png) | ![Provider settings](docs/screenshot-settings.png) |
 
 ## Quick start
 
