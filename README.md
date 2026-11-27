@@ -32,6 +32,16 @@ python run.py
 
 Open http://127.0.0.1:8000, click **Settings → Add provider**, and start chatting.
 
+### Run with Docker
+
+```bash
+docker compose up -d --build
+```
+
+Then open http://127.0.0.1:8000. The SQLite database lives in the `openclaude-data` volume, so providers, conversations, and settings survive container restarts.
+
+If your model server runs on the host (Ollama, LM Studio, …), point the provider at `http://host.docker.internal:<port>/v1` instead of `localhost`. On Linux hosts, uncomment the `extra_hosts` mapping in `docker-compose.yml` so that name resolves.
+
 ### Provider examples
 
 | Provider | Type | Base URL | API key |

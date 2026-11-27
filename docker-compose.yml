@@ -1,0 +1,19 @@
+services:
+  openclaude:
+    build: .
+    container_name: openclaude
+    ports:
+      - "8000:8000"
+    environment:
+      HOST: 0.0.0.0
+      PORT: 8000
+      OPENCLAUDE_DATA_DIR: /data
+    volumes:
+      - openclaude-data:/data
+    # Uncomment on Linux hosts so host.docker.internal resolves to the host:
+    # extra_hosts:
+    #   - "host.docker.internal:host-gateway"
+    restart: unless-stopped
+
+volumes:
+  openclaude-data:
