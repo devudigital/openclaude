@@ -39,5 +39,12 @@ class ProviderUpdate(BaseModel):
     api_key: str | None = None
 
 
+class ProviderTestIn(BaseModel):
+    kind: Literal["anthropic", "openai"]
+    base_url: str = Field(min_length=1, max_length=500)
+    api_key: str = ""
+    provider_id: str | None = None
+
+
 class SettingsUpdate(BaseModel):
     system_prompt: str = Field(default="", max_length=20_000)

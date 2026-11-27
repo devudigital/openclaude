@@ -7,7 +7,7 @@ An open-source, self-hosted Claude-style AI chat platform. Bring your own model 
 ## Features
 
 - **Streaming chat** with stop / regenerate / retry
-- **Multiple providers** — Anthropic Messages API + OpenAI-compatible endpoints, managed from the Settings UI
+- **Multiple providers** — Anthropic Messages API + OpenAI-compatible endpoints, managed from the Settings UI, with a built-in connection test before you save
 - **Model picker** — models are fetched live from each provider
 - **Conversations** stored in SQLite with auto-titles, double-click rename, full-text search (titles and message content), Markdown export, and deletion
 - **Image attachments** — PNG / JPEG / WebP / GIF, up to 4 per message, sent to vision-capable models
@@ -125,9 +125,24 @@ pytest -q
 
 Tests run the API in-process against a fake provider — no network access or API keys needed. CI runs the same suite plus a Docker image build and health check on every push. See [CONTRIBUTING.md](CONTRIBUTING.md) for guidelines.
 
-## Security notes
+## Deploying safely
 
-This is a single-user, local-first tool: it has **no authentication** and API keys are stored in the local SQLite database. Keep it bound to `127.0.0.1` (the default) and do not expose it to the internet as-is. If you deploy it for multiple users, add authentication and per-user data isolation first.
+This is a single-user, local-first tool: it has **no authentication** and API keys are stored in plaintext in the local SQLite database. By default it binds to `127.0.0.1` — keep it that way, or put a reverse proxy in front that terminates TLS and adds authentication. For example, with Caddy:
+
+```
+chat.example.com {
+    basic_auth {
+        you $2a$14$...   # generate with: caddy hash-password
+    }
+    reverse_proxy 127.0.0.1:8000
+}
+```
+
+- Never expose port 8000 directly to the internet; an open instance lets anyone spend your provider quota.
+- Restrict access to the data directory and back up `openclaude.db` privately.
+- Conversations and image attachments are stored unencrypted at rest.
+
+See [SECURITY.md](SECURITY.md) for the full threat model and how to report vulnerabilities privately.
 
 ## License
 

@@ -76,10 +76,48 @@ def _connection_error(base_url: str, exc: Exception) -> ProviderError:
     return ProviderError(f"Could not connect to {base_url} — check the base URL and that the server is running.")
 
 
+_STATUS_HINTS = {
+    400: "The provider rejected the request",
+    401: "Authentication failed — check the API key",
+    403: "Access denied by the provider",
+    404: "The provider endpoint or model was not found — check the base URL and model name",
+    429: "Rate limited by the provider — wait a moment and try again",
+}
+
+
+def _error_detail(text: str) -> str:
+    try:
+        data = json.loads(text)
+    except (json.JSONDecodeError, ValueError):
+        return ""
+    if not isinstance(data, dict):
+        return ""
+    error = data.get("error")
+    if isinstance(error, dict):
+        return str(error.get("message") or "").strip()
+    if isinstance(error, str):
+        return error.strip()
+    detail = data.get("detail") or data.get("message")
+    return detail.strip() if isinstance(detail, str) else ""
+
+
+def _http_error(status: int, text: str) -> ProviderError:
+    detail = _error_detail(text)
+    if status in _STATUS_HINTS:
+        message = _STATUS_HINTS[status] + (f": {detail}" if detail else "")
+    elif status >= 500:
+        message = f"Provider server error (HTTP {status})" + (f": {detail}" if detail else "")
+    elif detail:
+        message = detail
+    else:
+        message = f"Provider returned HTTP {status}: {text[:300]}"
+    return ProviderError(message, status)
+
+
 async def _raise_for_status(response: httpx.Response) -> None:
     if response.status_code >= 400:
         body = (await response.aread()).decode("utf-8", "replace")
-        raise ProviderError(f"Provider returned HTTP {response.status_code}: {body[:600]}", response.status_code)
+        raise _http_error(response.status_code, body)
 
 
 async def stream_anthropic(
@@ -211,9 +249,7 @@ async def list_models(*, base_url: str, api_key: str, kind: str) -> list[dict]:
                 url = _join(base_url, "/models") if base_url.rstrip("/").endswith("/v1") else _join(base_url, "/v1/models")
                 response = await client.get(url, headers=_anthropic_headers(api_key))
                 if response.status_code >= 400:
-                    raise ProviderError(
-                        f"Provider returned HTTP {response.status_code}: {response.text[:600]}", response.status_code
-                    )
+                    raise _http_error(response.status_code, response.text)
                 data = response.json().get("data", [])
                 models = [
                     {"id": m.get("id"), "name": m.get("display_name") or m.get("id")}
@@ -224,9 +260,7 @@ async def list_models(*, base_url: str, api_key: str, kind: str) -> list[dict]:
 
             response = await client.get(_openai_models_url(base_url), headers=_openai_headers(api_key))
             if response.status_code >= 400:
-                raise ProviderError(
-                    f"Provider returned HTTP {response.status_code}: {response.text[:600]}", response.status_code
-                )
+                raise _http_error(response.status_code, response.text)
             data = response.json().get("data", [])
             models = [{"id": m["id"], "name": m["id"]} for m in data if isinstance(m, dict) and m.get("id")]
             return sorted(models, key=lambda m: m["id"])

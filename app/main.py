@@ -8,7 +8,15 @@ from fastapi.staticfiles import StaticFiles
 
 from . import db, providers
 from .providers import ProviderError
-from .schemas import ChatIn, ConversationUpdate, ProviderIn, ProviderUpdate, RegenerateIn, SettingsUpdate
+from .schemas import (
+    ChatIn,
+    ConversationUpdate,
+    ProviderIn,
+    ProviderTestIn,
+    ProviderUpdate,
+    RegenerateIn,
+    SettingsUpdate,
+)
 
 ROOT = Path(__file__).resolve().parent.parent
 STATIC_DIR = ROOT / "static"
@@ -194,6 +202,22 @@ def update_provider(provider_id: str, payload: ProviderUpdate) -> dict:
 def delete_provider(provider_id: str) -> None:
     if not db.provider_delete(provider_id):
         raise HTTPException(404, "Provider not found.")
+
+
+@app.post("/api/providers/test")
+async def test_provider(payload: ProviderTestIn) -> dict:
+    api_key = payload.api_key.strip()
+    if not api_key and payload.provider_id:
+        stored = db.provider_get(payload.provider_id)
+        if stored:
+            api_key = stored["api_key"]
+    try:
+        models = await providers.list_models(
+            base_url=payload.base_url.strip(), api_key=api_key, kind=payload.kind
+        )
+    except ProviderError as exc:
+        raise HTTPException(502, str(exc)) from exc
+    return {"ok": True, "count": len(models), "sample": [m["name"] for m in models[:3]]}
 
 
 @app.get("/api/providers/{provider_id}/models")

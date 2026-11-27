@@ -111,6 +111,53 @@ def test_models_endpoint(client, provider, monkeypatch):
     assert resp.status_code == 502
 
 
+def test_provider_test_endpoint(client, provider, monkeypatch):
+    captured = {}
+
+    async def fake_list_models(**kwargs):
+        captured.update(kwargs)
+        return [{"id": f"m{i}", "name": f"m{i}"} for i in range(3)]
+
+    monkeypatch.setattr(providers, "list_models", fake_list_models)
+    resp = client.post(
+        "/api/providers/test",
+        json={
+            "kind": "openai",
+            "base_url": "http://mock.local/v1",
+            "api_key": "",
+            "provider_id": provider["id"],
+        },
+    )
+    assert resp.status_code == 200
+    assert resp.json() == {"ok": True, "count": 3, "sample": ["m0", "m1", "m2"]}
+    assert captured["api_key"] == "test-key"
+    assert captured["base_url"] == "http://mock.local/v1"
+
+
+def test_provider_test_endpoint_surfaces_errors(client, monkeypatch):
+    async def broken_list_models(**kwargs):
+        raise ProviderError("Authentication failed — check the API key", 401)
+
+    monkeypatch.setattr(providers, "list_models", broken_list_models)
+    resp = client.post(
+        "/api/providers/test",
+        json={"kind": "openai", "base_url": "http://x/v1", "api_key": "k"},
+    )
+    assert resp.status_code == 502
+    assert "Authentication failed" in resp.json()["detail"]
+
+
+def test_http_error_messages_are_friendly():
+    err = providers._http_error(401, '{"error": {"message": "Invalid API key"}}')
+    assert err.status == 401
+    assert "Authentication failed" in str(err)
+    assert "Invalid API key" in str(err)
+
+    assert "not found" in str(providers._http_error(404, "not json"))
+    assert "server error" in str(providers._http_error(503, ""))
+    assert str(providers._http_error(422, '{"error": "bad thing"}')) == "bad thing"
+
+
 def test_chat_streams_and_persists(client, provider, monkeypatch):
     captured = {}
     monkeypatch.setattr(

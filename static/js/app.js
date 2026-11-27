@@ -40,6 +40,8 @@ const el = {
   pfKind: $("#pf-kind"),
   pfUrl: $("#pf-url"),
   pfKey: $("#pf-key"),
+  pfTest: $("#pf-test"),
+  pfNote: $("#pf-note"),
   pfCancel: $("#pf-cancel"),
   pfSave: $("#pf-save"),
   systemPrompt: $("#system-prompt"),
@@ -961,6 +963,11 @@ function renderProviderList() {
     const actions = document.createElement("div");
     actions.className = "provider-actions";
 
+    const test = document.createElement("button");
+    test.type = "button";
+    test.textContent = "Test";
+    test.dataset.test = provider.id;
+
     const edit = document.createElement("button");
     edit.type = "button";
     edit.textContent = "Edit";
@@ -972,7 +979,7 @@ function renderProviderList() {
     del.textContent = "Delete";
     del.dataset.delete = provider.id;
 
-    actions.append(edit, del);
+    actions.append(test, edit, del);
     row.append(info, actions);
     el.providerList.append(row);
   }
@@ -987,6 +994,8 @@ function showProviderForm(provider = null) {
   el.pfKey.value = "";
   el.pfKey.placeholder = provider?.has_key ? "Leave blank to keep the current key" : "sk-...";
   el.pfSave.textContent = provider ? "Update provider" : "Save provider";
+  el.pfNote.hidden = true;
+  el.pfTest.disabled = false;
   el.pfName.focus();
 }
 
@@ -995,6 +1004,55 @@ function hideProviderForm() {
   state.editingProviderId = null;
   el.providerForm.reset();
   el.pfKey.placeholder = "sk-...";
+  el.pfNote.hidden = true;
+  el.pfTest.disabled = false;
+}
+
+async function testProviderForm() {
+  const baseUrl = el.pfUrl.value.trim();
+  if (!baseUrl) {
+    el.pfNote.hidden = false;
+    el.pfNote.className = "form-note error";
+    el.pfNote.textContent = "Enter a base URL first.";
+    return;
+  }
+  el.pfNote.hidden = false;
+  el.pfNote.className = "form-note";
+  el.pfNote.textContent = "Testing…";
+  el.pfTest.disabled = true;
+  try {
+    const result = await api("/api/providers/test", {
+      method: "POST",
+      body: JSON.stringify({
+        kind: el.pfKind.value,
+        base_url: baseUrl,
+        api_key: el.pfKey.value.trim(),
+        provider_id: state.editingProviderId,
+      }),
+    });
+    const sample = result.sample?.length ? ` — ${result.sample.join(", ")}` : "";
+    el.pfNote.className = "form-note ok";
+    el.pfNote.textContent = `Connected. ${result.count} model${result.count === 1 ? "" : "s"} available${sample}`;
+  } catch (err) {
+    el.pfNote.className = "form-note error";
+    el.pfNote.textContent = err.message;
+  } finally {
+    el.pfTest.disabled = false;
+  }
+}
+
+async function testProviderRow(providerId, button) {
+  button.disabled = true;
+  button.textContent = "Testing…";
+  try {
+    const { models } = await api(`/api/providers/${providerId}/models`);
+    toast(`Connected — ${models.length} model${models.length === 1 ? "" : "s"} available`);
+  } catch (err) {
+    toast(err.message);
+  } finally {
+    button.disabled = false;
+    button.textContent = "Test";
+  }
 }
 
 async function saveProvider(event) {
@@ -1274,6 +1332,7 @@ function bindEvents() {
   });
 
   el.addProviderBtn.addEventListener("click", () => showProviderForm());
+  el.pfTest.addEventListener("click", testProviderForm);
   el.pfCancel.addEventListener("click", hideProviderForm);
   el.providerForm.addEventListener("submit", saveProvider);
 
@@ -1287,9 +1346,12 @@ function bindEvents() {
   });
 
   el.providerList.addEventListener("click", (event) => {
+    const test = event.target.closest("[data-test]");
     const edit = event.target.closest("[data-edit]");
     const del = event.target.closest("[data-delete]");
-    if (edit) {
+    if (test) {
+      testProviderRow(test.dataset.test, test);
+    } else if (edit) {
       const provider = state.providers.find((p) => p.id === edit.dataset.edit);
       if (provider) showProviderForm(provider);
     } else if (del) {
