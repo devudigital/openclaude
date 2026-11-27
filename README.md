@@ -19,6 +19,8 @@ An open-source, self-hosted Claude-style AI chat platform. Bring your own model 
 
 ## Screenshots
 
+![Demo — sending a message, streaming reply, token usage](docs/demo.gif)
+
 | Light | Dark |
 |---|---|
 | ![Chat in light mode](docs/screenshot-chat.png) | ![Chat in dark mode](docs/screenshot-dark.png) |
@@ -48,6 +50,12 @@ Open http://127.0.0.1:8000, click **Settings → Add provider**, and start chatt
 
 ```bash
 docker compose up -d --build
+```
+
+Or use the prebuilt image from GitHub Container Registry:
+
+```bash
+docker run -d --name openclaude -p 8000:8000 -v openclaude-data:/data ghcr.io/devudigital/openclaude
 ```
 
 Then open http://127.0.0.1:8000. The SQLite database lives in the `openclaude-data` volume, so providers, conversations, and settings survive container restarts.
